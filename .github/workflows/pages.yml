@@ -9,24 +9,62 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Assemble clean static web bundle
+        run: |
+          mkdir -p _site
+          cp index.html style.css manifest.json sw.js version.json drive-catalog.json _site/
+          cp icon-*.png _site/
+          cp -r js audio _site/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: './_site'
+
   deploy:
+    needs: build
+    runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: '.'
-      - id: deployment
+      - name: Wait for github-pages artifact indexing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in $(seq 1 15); do
+            COUNT=$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+              | jq '[.artifacts[] | select(.name == "github-pages" and .expired == false)] | length') || COUNT=0
+            if [ "${COUNT}" -ge 1 ]; then
+              echo "Artifact 'github-pages' is indexed and ready (attempt ${i})."
+              exit 0
+            fi
+            echo "Waiting for 'github-pages' artifact metadata to index (attempt ${i}/15)..."
+            sleep 3
+          done
+          echo "Warning: artifact metadata polling timed out; proceeding to deploy-pages."
+
+      - name: Deploy to GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v4
