@@ -1,4 +1,4 @@
-const APP_VERSION = '1.1.11';
+const APP_VERSION = '1.1.12';
 const SHELL_CACHE = `stage-console-shell-v${APP_VERSION}`;
 const AUDIO_CACHE = 'stage-console-audio-v1';
 const SHELL_ASSETS = [
@@ -92,12 +92,16 @@ self.addEventListener('fetch', (event) => {
     reqUrl.pathname.endsWith('/style.css');
 
   if (isShell) {
-    event.respondWith(
-      fetchWithTimeout(new Request(event.request.url, { cache: 'no-cache' }), 900)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+    const canonicalUrl = reqUrl.origin + reqUrl.pathname;
+    const isJsReq = reqUrl.pathname.endsWith('/js/app.js');
+    const isCssReq = reqUrl.pathname.endsWith('/style.css');
+    const fetchAndUpdateShell = () =>
+      fetchWithTimeout(new Request(event.request.url, { cache: 'no-cache' }), 12000).then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+          const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          const badHtmlForAsset = (isJsReq || isCssReq) && ct.includes('text/html');
+          if (!badHtmlForAsset) {
             const clone = networkResponse.clone();
-            const canonicalUrl = reqUrl.origin + reqUrl.pathname;
             event.waitUntil(
               caches.open(SHELL_CACHE).then((cache) =>
                 isNavigation
@@ -106,13 +110,30 @@ self.addEventListener('fetch', (event) => {
               )
             );
           }
-          return networkResponse;
+        }
+        return networkResponse;
+      });
+
+    event.respondWith(
+      caches.open(SHELL_CACHE).then((shellCache) =>
+        shellCache.match(canonicalUrl, { ignoreSearch: true }).then((cached) => {
+          if (cached) {
+            event.waitUntil(fetchAndUpdateShell().catch(() => {}));
+            return cached;
+          }
+          return caches.match(event.request, { ignoreSearch: true }).then((legacyCached) => {
+            if (legacyCached) {
+              event.waitUntil(fetchAndUpdateShell().catch(() => {}));
+              return legacyCached;
+            }
+            return fetchAndUpdateShell().catch(() =>
+              isNavigation
+                ? caches.match('./index.html').then((idx) => idx || Response.error())
+                : Response.error()
+            );
+          });
         })
-        .catch(() =>
-          caches.match(event.request, { ignoreSearch: true })
-            .then((cached) => cached || caches.match('./index.html'))
-            .catch(() => Response.error())
-        )
+      )
     );
     return;
   }

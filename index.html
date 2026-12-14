@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.1.11" />
+  <link rel="stylesheet" href="./style.css?v=1.1.12" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -31,13 +31,35 @@
       <div class="sc-boot-title">STAGE CONSOLE</div>
       <div class="sc-boot-spinner"></div>
       <div class="sc-boot-sub">กำลังโหลด...</div>
+      <button type="button" id="scBootRecoverBtn" style="display:none;margin:12px auto 0;padding:8px 14px;border-radius:8px;border:1px solid #e59a24;background:#1a1e24;color:#ffb838;font-weight:700;font-size:.82rem;cursor:pointer;">แตะเพื่อรีโหลด</button>
     </div>
   </div>
+  <script>
+    setTimeout(function () {
+      if (window.__scAppBooted) return;
+      var sub = document.querySelector('#scBootSplash .sc-boot-sub');
+      var btn = document.getElementById('scBootRecoverBtn');
+      if (sub) sub.textContent = 'โหลดช้ากว่าปกติ — แตะเพื่อรีโหลด';
+      if (btn) {
+        btn.style.display = 'inline-block';
+        btn.onclick = function () {
+          btn.disabled = true;
+          btn.textContent = 'กำลังรีโหลด...';
+          var p = (window.caches && caches.keys)
+            ? caches.keys().then(function (keys) {
+                return Promise.all(keys.filter(function (k) { return k !== 'stage-console-audio-v1'; }).map(function (k) { return caches.delete(k); }));
+              }).catch(function () {})
+            : Promise.resolve();
+          p.then(function () { window.location.reload(); });
+        };
+      }
+    }, 6000);
+  </script>
   <!-- ==================== TOP STAGE BAR ==================== -->
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.11</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.12</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -969,7 +991,7 @@ OFF</button>
             <div class="section-head" style="flex-wrap:wrap;gap:8px;">
               <div>
                 <span class="section-label">APP VERSION &amp; SOFTWARE UPDATE</span>
-                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.11</div>
+                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.12</div>
                 <div id="updateStatusText" class="dim-txt" style="font-size:0.74rem;margin-top:2px;">กดปุ่มเพื่อตรวจสอบเวอร์ชันล่าสุด</div>
               </div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1828,7 +1850,7 @@ OFF</button>
       <div class="trim-modal-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span id="updateModalTitle" class="pane-title" style="color:var(--accent-hi);">ข้อมูลเวอร์ชัน &amp; การอัปเดต</span>
-          <span id="updateModalVerBadge" class="tag data">v1.1.11</span>
+          <span id="updateModalVerBadge" class="tag data">v1.1.12</span>
         </div>
         <button type="button" id="updateModalCloseBtn" class="btn-sm">ปิด</button>
       </div>
@@ -1888,6 +1910,6 @@ OFF</button>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.1.11" defer></script>
+  <script src="./js/app.js?v=1.1.12" defer></script>
 </body>
 </html>

@@ -1,16 +1,17 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.11';
+    const APP_VERSION = '1.1.12';
+    window.__scAppBooted = true;
 
     // ===== UPDATE / INSTALL NUDGE CONTROL =====
     // false = เปิดใช้งานระบบเตือนอัปเดต (แบนเนอร์ / ป้าย / Toast) และปุ่มติดตั้งตามปกติ
     const DISABLE_UPDATE_AND_INSTALL_NUDGES = false;
 
-    document.addEventListener('DOMContentLoaded', () => {
+    function runDomReadyInit() {
       // Dismiss the boot splash as soon as the app is interactive, so users never stare
       // at a blank/white screen while the heavy script initialises (add a tick for first paint).
       const bootSplash = document.getElementById('scBootSplash');
-      if (bootSplash) { setTimeout(() => bootSplash.classList.add('hide'), 200); }
+      if (bootSplash) { setTimeout(() => bootSplash.classList.add('hide'), 150); }
       const badge = document.getElementById('appVersionBadge');
       if (badge) badge.textContent = `v${APP_VERSION}`;
       const label = document.getElementById('appVersionLabel');
@@ -32,7 +33,12 @@
           }
         });
       });
-    });
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', runDomReadyInit, { once: true });
+    } else {
+      runDomReadyInit();
+    }
 
     // Non-blocking replacements for notify()/prompt() so the audio scheduler never freezes on stage
     function notify(msg, ms = 3600) {
@@ -10245,6 +10251,19 @@
     // Touch/Mouse drag directly on Pad Waveform Canvas to adjust IN / OUT handles
     const padEdWaveCanvas = document.getElementById('padEdWaveCanvas');
     const applyPadWavePointer = (clientX) => {
+      if (mpcPadEditorIdx < 0 || !padEdWaveDragMode) return;
+      const pad = sfxPads[mpcPadEditorIdx];
+      if (!pad || !pad.buffer) return;
+      const rect = padEdWaveCanvas.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const sec = ratio * pad.buffer.duration;
+      if (padEdWaveDragMode === 'start') {
+        updatePadTrimValues(sec, pad.trimEnd || pad.buffer.duration, false);
+      } else {
+        updatePadTrimValues(pad.trimStart || 0, sec, false);
+      }
+    };
+    padEdWaveCanvas.addEventListener('pointerdown', (e) => {
       if (mpcPadEditorIdx < 0) return;
       const pad = sfxPads[mpcPadEditorIdx];
       if (!pad || !pad.buffer) return;
