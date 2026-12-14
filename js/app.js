@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.12';
+    const APP_VERSION = '1.1.13';
     window.__scAppBooted = true;
 
     // ===== UPDATE / INSTALL NUDGE CONTROL =====
@@ -64,6 +64,10 @@
     const scBusEq = {};
     const scBusEqNodes = {};
     let scEqTarget = 'perc';
+    // Mute/Solo are applied on a dedicated post-EQ gain stage per bus. They must NEVER write
+    // 0 into state.*Gain* — doing that used to flatten faders permanently on the next sync.
+    const scMute = {};
+    let scSolo = null;
     // Multi-stage Butterworth cut slopes (12/18/24/36/48 dB/oct) — ported from Rhythm Box
     const CUT_SLOPE_STAGES = {
       12: [{ q: 0.7071, mult: 1.0 }],
@@ -73,6 +77,27 @@
       48: [{ q: 0.5098, mult: 1.0 }, { q: 0.6013, mult: 1.0 }, { q: 0.9000, mult: 1.0 }, { q: 2.5629, mult: 1.0 }]
     };
     function normalizeCutSlope(val) { const n = Number(val); return CUT_SLOPE_STAGES[n] ? n : 12; }
+    function scIsBusAudible(key) { return !scMute[key] && (scSolo == null || scSolo === key); }
+    function scApplyBusMuteSolo(key) {
+      const ns = scBusEqNodes[key];
+      if (!scCtx || !ns) return;
+      const level = scIsBusAudible(key) ? 1 : 0;
+      const now = scCtx.currentTime;
+      ['L', 'R'].forEach((side) => {
+        const sn = ns[side];
+        if (!sn || !sn.out) return;
+        try { sn.out.gain.cancelScheduledValues(now); } catch (_) {}
+        sn.out.gain.setTargetAtTime(level, now, 0.005);
+      });
+    }
+    function scApplyAllBusMuteSolo() { Object.keys(scBusEqNodes).forEach(scApplyBusMuteSolo); }
+    function scGetBusPostNodes(key) {
+      const ns = scBusEqNodes[key];
+      const arr = [];
+      if (!ns) return arr;
+      ['L', 'R'].forEach((side) => { const sn = ns[side]; if (sn && sn.out) arr.push(sn.out); });
+      return arr;
+    }
     function scEqCreateBus(key, gL, gR, endL, endR) {
       if (!scCtx) return;
       if (!scBusEq[key] || !Array.isArray(scBusEq[key].bands)) {
@@ -91,12 +116,18 @@
         const hpf = mkCut();
         const eq = mkEq();
         const lpf = mkCut();
+        // Post-EQ output stage: this is where MUTE/SOLO (and the reverb send / RTA tap) live,
+        // so the channel fader value itself is never modified by mute/solo.
+        const out = scCtx.createGain();
+        out.gain.value = 1;
         let cur = g;
         [...hpf, ...eq, ...lpf].forEach((n) => { cur.connect(n); cur = n; });
-        cur.connect(end);
-        return { hpf, eq, lpf };
+        cur.connect(out);
+        out.connect(end);
+        return { hpf, eq, lpf, out };
       };
       scBusEqNodes[key] = { L: mk(gL, endL), R: mk(gR, endR) };
+      scApplyBusMuteSolo(key);
     }
     function scApplyBusEq(key) {
       const s = scBusEq[key]; const ns = scBusEqNodes[key];
@@ -158,6 +189,10 @@
       });
       return o;
     }
+    // Tracks whether the saved EQ has actually been loaded into the runtime bus objects.
+    // Persisting before that point would serialize the empty defaults and wipe the user's EQ.
+    let scEqHydrated = false;
+    function scHydrateBusEqRuntime() { scEqHydrated = true; }
     function restoreScBusEq(o) {
       if (!o || typeof o !== 'object') return;
       Object.keys(o).forEach((k) => {
@@ -181,26 +216,86 @@
         });
       });
       Object.keys(scBusEq).forEach((k) => scApplyBusEq(k));
+      scEqHydrated = true;
     }
 
     // ===== Per-bus REVERB send (StageRhythm-style insert FX) =====
-    let scRevWet = null;
-    let scRevConvolver = null;
-    let scRevSend = null;
-    const scRevBusIn = {};
+    // L and R are kept strictly separate: one mono convolver + wet return per side, so the
+    // click reverb can never leak into the audience PA and the music tail never bleeds into
+    // the drummer's click channel.
+    let scRevSendL = null, scRevSendR = null;
+    let scRevConvolverL = null, scRevConvolverR = null;
+    let scRevWetL = null, scRevWetR = null;
+    const scRevTaps = [];
     function scEnsureRevState() {
       if (!state.busRev) state.busRev = { data: 0, metro: 0, perc: 0, sfx: 0 };
       if (state.revAmount == null) state.revAmount = 0.5;
       if (state.revOn == null) state.revOn = false;
+      if (state.revMuted == null) state.revMuted = false;
+      if (!Number.isFinite(state.revDecay)) state.revDecay = 1.6;
+    }
+    // Damped-noise impulse shared by the initial build and rebuildReverbImpulse(), so the
+    // reverb keeps the same tone when DECAY changes (the old rebuild used raw white noise).
+    function scMakeRevImpulse(ctx, decaySec) {
+      const rate = ctx.sampleRate;
+      const sec = Math.max(0.3, Math.min(4.5, Number(decaySec) || 1.6));
+      const n = Math.max(1, Math.floor(rate * sec));
+      const buf = ctx.createBuffer(1, n, rate);
+      const d = buf.getChannelData(0);
+      let lp = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / n;
+        const env = Math.pow(1 - t, 2.0);
+        // Time-varying one-pole lowpass: bright early, duller toward the tail (natural reverb).
+        const coef = 0.35 + (1 - t) * 0.45;
+        lp += coef * ((Math.random() * 2 - 1) * env - lp);
+        d[i] = Math.abs(lp) < 1e-12 ? 0 : lp;
+      }
+      return buf;
+    }
+    function scBuildReverbGraph() {
+      if (!scCtx) return;
+      scEnsureRevState();
+      scRevSendL = scCtx.createGain(); scRevSendL.gain.value = 0.6;
+      scRevSendR = scCtx.createGain(); scRevSendR.gain.value = 0.6;
+      scRevConvolverL = scCtx.createConvolver(); scRevConvolverL.buffer = scMakeRevImpulse(scCtx, state.revDecay);
+      scRevConvolverR = scCtx.createConvolver(); scRevConvolverR.buffer = scMakeRevImpulse(scCtx, state.revDecay);
+      scRevConvolverL.normalize = true; scRevConvolverR.normalize = true;
+      scRevWetL = scCtx.createGain(); scRevWetL.gain.value = 0;
+      scRevWetR = scCtx.createGain(); scRevWetR.gain.value = 0;
+      scRevSendL.connect(scRevConvolverL); scRevConvolverL.connect(scRevWetL); scRevWetL.connect(limiterL);
+      scRevSendR.connect(scRevConvolverR); scRevConvolverR.connect(scRevWetR); scRevWetR.connect(limiterR);
+    }
+    // (Re)build the per-bus send taps. They tap the POST-EQ / post-fader output, so the
+    // reverb always reflects the EQ + fader of the channel. Re-run whenever buses are rebuilt
+    // (DATA bus is rebuilt when the click channel L/R changes).
+    function scRewireRevSends() {
+      scRevTaps.forEach((t) => { try { t.src.disconnect(t.node); } catch (_) {} });
+      scRevTaps.length = 0;
+      if (!scCtx || !scRevSendL || !scRevSendR) return;
+      Object.keys(scBusEqNodes).forEach((key) => {
+        ['L', 'R'].forEach((side) => {
+          const ns = scBusEqNodes[key];
+          const src = ns && ns[side] && ns[side].out;
+          if (!src) return;
+          const node = scCtx.createGain();
+          node.gain.value = (state.busRev && state.busRev[key]) || 0;
+          src.connect(node);
+          node.connect(side === 'L' ? scRevSendL : scRevSendR);
+          scRevTaps.push({ src, node, key, side });
+        });
+      });
     }
     function scSetRevWet() {
-      if (!scRevWet || !scCtx) return;
-      const amount = state.revOn ? (state.revAmount || 0) : 0;
-      scRevWet.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
+      if (!scRevWetL || !scRevWetR || !scCtx) return;
+      const amount = (state.revOn && !state.revMuted) ? (state.revAmount || 0) : 0;
+      scRevWetL.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
+      scRevWetR.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
     }
     function scApplyRevAll() {
       scEnsureRevState();
-      Object.keys(scRevBusIn).forEach((k) => { const s = scRevBusIn[k]; if (s) s.gain.setTargetAtTime(state.busRev[k] || 0, scCtx.currentTime, 0.01); });
+      if (!scCtx) return;
+      scRevTaps.forEach((t) => { if (t.node) t.node.gain.setTargetAtTime(state.busRev[t.key] || 0, scCtx.currentTime, 0.01); });
       scSetRevWet();
     }
     function askText(title, def = '') {
@@ -2752,9 +2847,11 @@
         limiterOn: state.limiterOn,
         limiterThresh: state.limiterThresh,
         limiterCeiling: state.limiterCeiling,
-        scMixerEq: serializeScBusEq(),
+        // Never persist the blank runtime EQ before the saved one has been loaded — that used
+        // to overwrite a real EQ curve with "Flat" as soon as any setting changed at boot.
+        scMixerEq: scEqHydrated ? serializeScBusEq() : (state.scMixerEq || null),
         scLevels: (() => { try { return (typeof window.__scGetLevels === 'function') ? window.__scGetLevels() : null; } catch (_) { return null; } })(),
-        scMixerRev: { on: state.revOn, amount: state.revAmount, sends: { ...(state.busRev || {}) } },
+        scMixerRev: { on: state.revOn, muted: !!state.revMuted, amount: state.revAmount, decay: state.revDecay, sends: { ...(state.busRev || {}) } },
         percBank: state.percBank,
         keepScreenAwake: state.keepScreenAwake,
         ritardBars: state.ritardBars,
@@ -2849,6 +2946,8 @@
     let limiterComp = null;
     let limiterCeilingGain = null;
     let masterAnalyser = null;
+    let masterAnalyserL = null;
+    let masterAnalyserR = null;
     let rtaAnalyserNode = null;
     let limiterL = null;
     let limiterR = null;
@@ -3459,6 +3558,16 @@
         masterAnalyser.fftSize = 1024;
         masterAnalyser.smoothingTimeConstant = 0.7;
         masterOutGain.connect(masterAnalyser);
+        // Separate per-side analysers for the MAIN OUT VU meters. Using one analyser for both
+        // meters made the left (FOH) meter jump whenever only the click side had signal.
+        masterAnalyserL = audioCtx.createAnalyser();
+        masterAnalyserL.fftSize = 1024;
+        masterAnalyserL.smoothingTimeConstant = 0.7;
+        limiterL.connect(masterAnalyserL);
+        masterAnalyserR = audioCtx.createAnalyser();
+        masterAnalyserR.fftSize = 1024;
+        masterAnalyserR.smoothingTimeConstant = 0.7;
+        limiterR.connect(masterAnalyserR);
         rtaAnalyserNode = audioCtx.createAnalyser();
         rtaAnalyserNode.fftSize = 4096;
         rtaAnalyserNode.smoothingTimeConstant = 0.72;
@@ -3490,36 +3599,9 @@
         scEqCreateBus('metro', clickGainL,    clickGainR,    limiterL, limiterR);
         scEqCreateBus('perc',  percGainNodeL, percGainNodeR, limiterL, limiterR);
         scEqCreateBus('sfx',   sfxGainNodeL,  sfxGainNodeR,  limiterL, limiterR);
-        // FX: shared per-bus REVERB send (StageRhythm-style insert FX)
+        // FX: side-isolated per-bus REVERB sends (L stays on L, R stays on R — no click/FOH bleed)
         scEnsureRevState();
-        const mkImpulse = (sec, decay) => {
-          const rate = audioCtx.sampleRate, n = Math.floor(rate * sec), b = audioCtx.createBuffer(2, n, rate);
-          for (let c = 0; c < 2; c++) {
-            const d = b.getChannelData(c);
-            let lp = 0;
-            for (let i = 0; i < n; i++) {
-              const t = i / n;
-              const env = Math.pow(1 - t, decay);
-              // Time-varying one-pole lowpass: bright early, duller toward the tail (natural
-              // reverb — high frequencies decay faster than lows). Also flushes denormals.
-              const coef = 0.35 + (1 - t) * 0.45;
-              lp += coef * ((Math.random() * 2 - 1) * env - lp);
-              d[i] = Math.abs(lp) < 1e-12 ? 0 : lp;
-            }
-          }
-          return b;
-        };
-        scRevSend = audioCtx.createGain(); scRevSend.gain.value = 0.6;
-        scRevConvolver = audioCtx.createConvolver(); scRevConvolver.buffer = mkImpulse(2.5, 2.0);
-        scRevWet = audioCtx.createGain(); scRevWet.gain.value = 0.5;
-        scRevSend.connect(scRevConvolver); scRevConvolver.connect(scRevWet); scRevWet.connect(masterOutGain || masterSafetyGain);
-        const dataRevGain = audioCtx.createGain();
-        dataRevGain.gain.value = state.busRev.data || 0;
-        dataRevGain.connect(scRevSend);
-        scRevBusIn.data = dataRevGain;
-        [['metro', clickGainL, clickGainR], ['perc', percGainNodeL, percGainNodeR], ['sfx', sfxGainNodeL, sfxGainNodeR]].forEach(([key, gL, gR]) => {
-          const g = audioCtx.createGain(); g.gain.value = state.busRev[key] || 0; g.connect(scRevSend); gL.connect(g); gR.connect(g); scRevBusIn[key] = g;
-        });
+        scBuildReverbGraph();
         // Live level meter taps (post-fader, pre-limiter) — analysers act as pass-through sinks
         meterAnalysers = {};
         const mkAna = () => {
@@ -3537,7 +3619,12 @@
         meterAnalysers.sfxR = mkAna(); sfxGainNodeR.connect(meterAnalysers.sfxR);
         rewireDataBusAudioGraph();
         scApplyAllBusEq();
-        try { restoreScBusEq(state.scMixerEq); } catch (_) {}
+        // Only load the saved curve if it has not been hydrated yet; re-restoring here would
+        // overwrite edits the user made in the mixer before pressing play for the first time.
+        if (!scEqHydrated) { try { restoreScBusEq(state.scMixerEq); } catch (_) {} }
+        scHydrateBusEqRuntime();
+        scRewireRevSends();
+        scApplyAllBusMuteSolo();
         try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
         scApplyRevAll();
         noiseBuffer = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
@@ -3633,11 +3720,9 @@
       }
       scApplyBusEq('data');
       scApplyBusEq('dataclick');
-      // Reverb Send for DATA must ONLY tap the Music channel — never leak embedded Click into Reverb.
-      const musicNode = getDataMusicNode();
-      if (musicNode && scRevBusIn.data) {
-        try { musicNode.connect(scRevBusIn.data); } catch (_) {}
-      }
+      // Rebuild the post-EQ reverb taps (DATA is rebuilt on click-channel changes; the send
+      // only ever taps this bus' own side, so the embedded CLICK never enters the reverb).
+      try { scRewireRevSends(); } catch (_) {}
       if (meterAnalysers) {
         if (meterAnalysers.dataL) { try { dataGainNodeL.connect(meterAnalysers.dataL); } catch (_) {} }
         if (meterAnalysers.dataR) { try { dataGainNodeR.connect(meterAnalysers.dataR); } catch (_) {} }
@@ -3735,12 +3820,19 @@
 
     /* ---------- In-app loudness auto-normalize (target ≈ -16 LUFS via RMS proxy) ---------- */
     const SC_AUTO_NORM_TARGET_RMS = 0.25; // ≈ -12 dBFS RMS reference so all backing tracks are consistent
-    async function measureBufferLoudness(buffer) {
+    // Measures ONE channel on purpose: stereo DATA tracks carry the metronome click on the
+    // click side, so summing both channels inflated the level and made AUTO NORM boost the
+    // music way too far (and then it overwrote the click channel's gain as well).
+    async function measureBufferLoudness(buffer, channelIndex = 0) {
       if (typeof OfflineAudioContext === 'undefined') return { rms: 0, gain: 1 };
       try {
+        const ch = Math.max(0, Math.min(Math.max(0, buffer.numberOfChannels - 1), channelIndex | 0));
         const off = new OfflineAudioContext(1, buffer.length, buffer.sampleRate);
+        const mono = off.createBuffer(1, buffer.length, buffer.sampleRate);
+        try { mono.copyToChannel(buffer.getChannelData(ch), 0); }
+        catch (_) { mono.getChannelData(0).set(buffer.getChannelData(ch)); }
         const src = off.createBufferSource();
-        src.buffer = buffer;
+        src.buffer = mono;
         src.connect(off.destination);
         src.start(0);
         const rendered = await off.startRendering();
@@ -3748,7 +3840,8 @@
         let sum = 0;
         for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
         const rms = Math.sqrt(sum / Math.max(1, data.length));
-        const gain = rms < 1e-5 ? 1 : Math.max(0.1, Math.min(4, SC_AUTO_NORM_TARGET_RMS / rms));
+        // Clamp to the real fader range (0…1.5) so AUTO NORM can never demand 400%.
+        const gain = rms < 1e-5 ? 1 : Math.max(0.1, Math.min(1.5, SC_AUTO_NORM_TARGET_RMS / rms));
         return { rms, gain };
       } catch (_) { return { rms: 0, gain: 1 }; }
     }
@@ -3761,10 +3854,11 @@
       let decoded;
       try { decoded = await decodeAudio(audioCtx, song.audioData.slice(0)); }
       catch (_) { notify('decode ไฟล์เสียงไม่สำเร็จ ตรวจสอบไฟล์', 4500); return; }
-      const { rms, gain } = await measureBufferLoudness(decoded);
+      // Only normalise the MUSIC channel; the embedded CLICK (other channel) keeps its gain.
+      const musicCh = (state.clickChannel === 'L') ? 1 : 0;
+      const { rms, gain } = await measureBufferLoudness(decoded, musicCh);
       if (!Number.isFinite(gain)) { notify('วัดความดังไม่สำเร็จ', 4500); return; }
-      state.dataGainL = gain;
-      state.dataGainR = gain;
+      state[getDataMusicStateKey()] = gain;
       try { applyDataGains(); } catch (_) {}
       try { if (typeof syncAllMixerSlidersUI === 'function') syncAllMixerSlidersUI(); } catch (_) {}
       try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, true); } catch (_) {}
@@ -3778,21 +3872,45 @@
     function applySfxGains() {
       if (!audioCtx || !sfxGainNodeL || !sfxGainNodeR) return;
       const now = audioCtx.currentTime;
-      const allowL = state.sfxRoute === 'L' || state.sfxRoute === 'LR';
-      const allowR = state.sfxRoute === 'R' || state.sfxRoute === 'LR';
-      sfxGainNodeL.gain.setTargetAtTime(allowL ? state.sfxGain : 0, now, 0.006);
-      sfxGainNodeR.gain.setTargetAtTime(allowR ? state.sfxGain : 0, now, 0.006);
-      // Per-pad ROUTED voices bypass sfxGainNodeL/R (they connect straight to the limiter), so
-      // keep their level tracking the live SFX Master fader too.
-      if (typeof activeSfxVoices !== 'undefined' && activeSfxVoices.size) {
-        const master = Math.max(0, Number(state.sfxGain) || 0);
-        activeSfxVoices.forEach((v) => {
-          const base = v.gainNode && v.gainNode.__sfxRoutedBase;
-          if (base != null) {
-            try { v.gainNode.gain.setTargetAtTime(base * master, now, 0.012); } catch (_) {}
-          }
-        });
-      }
+      const level = Math.max(0, Number(state.sfxGain) || 0);
+      // The SFX fader is a plain level trim on both sides of the SFX bus. Which side a pad
+      // actually feeds is decided per voice (DATA / CLICK / L / R / LR) in
+      // scGetPadSides(), so a hard-panned pad is never gated away by the OUT selector.
+      sfxGainNodeL.gain.setTargetAtTime(level, now, 0.006);
+      sfxGainNodeR.gain.setTargetAtTime(level, now, 0.006);
+    }
+
+    // ---- MPC pad bus routing (all pads run through the SFX strip: fader → EQ → mute/solo →
+    // ---- meter/reverb send). Only the output *side* depends on the pad's route.
+    function scGetClickSide() { return state.clickChannel === 'L' ? 'L' : 'R'; }
+    function scGetPadSides(pad) {
+      const clickSide = scGetClickSide();
+      const musicSide = clickSide === 'L' ? 'R' : 'L';
+      if (pad && pad.route === 'CLICK') return [clickSide];
+      if (pad && pad.route === 'DATA') return [musicSide];
+      const route = (pad && (pad.route === 'L' || pad.route === 'R' || pad.route === 'LR'))
+        ? pad.route
+        : (state.sfxRoute === 'R' || state.sfxRoute === 'LR' ? state.sfxRoute : 'L');
+      return route === 'LR' ? ['L', 'R'] : [route];
+    }
+    function scConnectPadToSfxBus(node, pad) {
+      if (!node) return;
+      const sides = scGetPadSides(pad);
+      sides.forEach((side) => {
+        const bus = side === 'R' ? sfxGainNodeR : sfxGainNodeL;
+        if (bus) { try { node.connect(bus); } catch (_) {} }
+      });
+    }
+    // Re-route already-sounding voices (loops / held pads) after OUT: L↔L+R or a click-channel
+    // flip, without touching their level.
+    function rewireActiveSfxVoices() {
+      activeSfxVoices.forEach((v) => {
+        if (!v || v.stopped || !v.gainNode) return;
+        const pad = sfxPads[v.padIdx];
+        if (!pad) return;
+        try { v.gainNode.disconnect(); } catch (_) {}
+        scConnectPadToSfxBus(v.gainNode, pad);
+      });
     }
 
     function stopVoiceSmooth(voice, fadeSec = 0.018) {
@@ -3959,35 +4077,11 @@
 
       const finalVel = state.sfxFullLevel ? 1.0 : Math.max(0.3, Math.min(1.0, velocity));
       const padGainAmt = Math.max(0, Math.min(2.0, (pad.level ?? 1.0) * finalVel));
-      const effRoute = (pad.route === 'L' || pad.route === 'R' || pad.route === 'LR') ? pad.route : (state.sfxRoute || 'L');
+      // Every pad runs through the SFX strip bus (fader → EQ → mute/solo → meter/reverb),
+      // so the SFX channel strip controls all 64 MPC pads. DATA / CLICK only pick the side.
       const connectPadBusToRoute = (node) => {
-        if (pad.route === 'CLICK') {
-          // Voice / band-communication pad: locked to the metronome click channel only
-          // (independent of the SFX master — always audible on the drummer's click side).
-          node.gain.setValueAtTime(padGainAmt, now);
-          if ((state.clickChannel || 'R') === 'L') node.connect(limiterL);
-          else node.connect(limiterR);
-          return;
-        }
-        if (pad.route === 'DATA') {
-          // Stage effect pad: locked to the DATA / music channel (audience speakers) —
-          // the opposite side of the click channel, independent of the SFX master.
-          node.gain.setValueAtTime(padGainAmt, now);
-          if ((state.clickChannel || 'R') === 'L') node.connect(limiterR);
-          else node.connect(limiterL);
-          return;
-        }
-        if (pad.route === 'L' || pad.route === 'R' || pad.route === 'LR') {
-          const masterScale = Math.max(0, Number(state.sfxGain ?? 0.85));
-          node.gain.setValueAtTime(padGainAmt * masterScale, now);
-          node.__sfxRoutedBase = padGainAmt; // let applySfxGains() live-update this routed voice
-          if (effRoute === 'L' || effRoute === 'LR') node.connect(limiterL);
-          if (effRoute === 'R' || effRoute === 'LR') node.connect(limiterR);
-        } else {
-          node.gain.setValueAtTime(padGainAmt, now);
-          node.connect(sfxGainNodeL);
-          node.connect(sfxGainNodeR);
-        }
+        node.gain.setValueAtTime(padGainAmt, now);
+        scConnectPadToSfxBus(node, pad);
       };
 
       if (pad.buffer) {
@@ -7819,7 +7913,9 @@
           document.getElementById('rightViewTitle').textContent = 'MIXER';
           applyPercGains();
           if (typeof syncAllMixerSlidersUI === 'function') syncAllMixerSlidersUI();
-          if (typeof syncScMixer === 'function') syncScMixer();
+          // Refresh the mixer console (faders / EQ / RTA / master) when switching to MIXER.
+          try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
+          try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
         } else {
           state.rightView = 'metronome';
           document.getElementById('rightViewTitle').textContent = 'METRONOME';
@@ -9831,6 +9927,7 @@
       state.sfxRoute = state.sfxRoute === 'L' ? 'LR' : 'L';
       e.currentTarget.textContent = state.sfxRoute === 'L' ? 'OUT: L' : 'OUT: L+R';
       applySfxGains();
+      try { rewireActiveSfxVoices(); } catch (_) {}
       syncAllMixerSlidersUI();
       persistConsolePreferences();
     });
@@ -9861,6 +9958,8 @@
       document.getElementById('sfxGainVal').textContent = `${Math.round(state.sfxGain * 100)}%`;
       applySfxGains();
       syncAllMixerSlidersUI();
+      // Keep the SFX fader on the MIXER in step with the Setup slider (it used to drift).
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       persistConsolePreferences();
     });
 
@@ -11272,17 +11371,28 @@
       syncVerticalBpmFaderUI();
     })();
 
-    // Universal double-tap / double-click reset to default value for all range sliders
+    // Universal double-tap / double-click reset to default value for all range sliders.
+    // Exposed locally so the custom fader can share the exact same reset rule.
+    function resetRangeDefaultValue(el) {
+      if (!el || el.disabled) return;
+      let defVal = el.dataset.defaultValue;
+      if (defVal === undefined || defVal === '') {
+        // In SEND mode the channel faders send reverb → their neutral value is 0%, not 100%.
+        const bay = el.closest && el.closest('.rb-mix-console');
+        if (bay && bay.classList.contains('sc-send-mode') && el.id && el.id.indexOf('scCtlFader-') === 0) {
+          defVal = '0';
+        } else {
+          defVal = el.defaultValue;
+        }
+      }
+      if (defVal === undefined || defVal === '') return;
+      el.value = String(defVal);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     (function initUniversalSliderDoubleTapReset() {
       const tapState = new WeakMap();
-      function resetRangeToDefault(el) {
-        if (!el || el.disabled) return;
-        const defVal = el.dataset.defaultValue !== undefined ? el.dataset.defaultValue : el.defaultValue;
-        if (defVal === undefined || defVal === '') return;
-        el.value = defVal;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      }
+      function resetRangeToDefault(el) { resetRangeDefaultValue(el); }
       document.addEventListener('pointerdown', (e) => {
         const el = e.target;
         if (!el || el.tagName !== 'INPUT' || el.type !== 'range' || el.disabled) return;
@@ -11313,6 +11423,7 @@
       const cache = new WeakMap();
 
       function syncVisual(well, input) {
+        well.classList.toggle('is-disabled', !!input.disabled);
         const thumb = well.querySelector('.v-fader-custom-thumb');
         if (!thumb) return;
         const H = well.offsetHeight || well.clientHeight || (INSET * 2 + 22);
@@ -11341,8 +11452,10 @@
         well.appendChild(thumb);
 
         let dragging = false;
+        let lastTapTs = 0, lastTapX = 0, lastTapY = 0;
         const stop = () => { dragging = false; };
         function valueFromY(clientY) {
+          if (input.disabled) return;
           const rect = well.getBoundingClientRect();
           const H = rect.height || 1;
           const thumbH = thumb.offsetHeight || 22;
@@ -11368,7 +11481,20 @@
         }
         well.addEventListener('pointerdown', (e) => {
           if (e.button !== undefined && e.button !== 0) return;
+          if (input.disabled) return; // SEND mode locks the DATA CLICK strip
           if (e.defaultPrevented) return; // global double-tap-to-reset already handled it
+          // The custom thumb div sits on top of the hidden <input>, so the document-level
+          // double-tap handler never sees these taps — detect the double-tap here instead.
+          const ts = performance.now();
+          if (ts - lastTapTs < 340 && Math.abs(e.clientX - lastTapX) < 28 && Math.abs(e.clientY - lastTapY) < 28) {
+            e.preventDefault();
+            lastTapTs = 0;
+            dragging = false;
+            resetRangeDefaultValue(input);
+            syncVisual(well, input);
+            return;
+          }
+          lastTapTs = ts; lastTapX = e.clientX; lastTapY = e.clientY;
           e.preventDefault();
           dragging = true;
           try { well.setPointerCapture(e.pointerId); } catch (_) {}
@@ -12096,19 +12222,27 @@
     const scGain = {
       data: state[getDataMusicStateKey()] || 0,
       dataclick: state[getDataClickStateKey()] || 0,
-      metro: Math.max(state.gainL || 0, state.gainR || 0),
+      metro: state.clickChannel === 'L' ? (state.gainL || 0) : (state.gainR || 0),
       perc: Math.max(state.percGainL || 0, state.percGainR || 0),
       sfx: state.sfxGain
     };
-    const scMute = {};
-    let scSolo = null;
     const scDb = (g) => (g <= 0.0001 ? '-∞ dB' : (20 * Math.log10(g)).toFixed(1) + ' dB');
+    const scMeterPeak = {};
     function scSetMeter(id, val) {
       const stripEl = document.querySelector('.fader-strip[data-bus="' + id + '"]');
-      const mf = stripEl && stripEl.querySelector('.ch-v-meter-fill');
-      if (mf) mf.style.height = Math.min(100, Math.max(0, (val / 1.5) * 80)) + '%';
-      const peak = stripEl && stripEl.querySelector('.ch-v-meter-peak');
-      if (peak) peak.style.opacity = val > 0.005 ? '0.9' : '0';
+      if (!stripEl) return;
+      const p = Math.min(100, Math.max(0, (Math.max(0, Number(val) || 0) / 1.5) * 80));
+      const mf = stripEl.querySelector('.ch-v-meter-fill');
+      if (mf) mf.style.height = p.toFixed(1) + '%';
+      // Peak-hold marker: jumps up with the level and falls back slowly (never sticks at 0%).
+      const prev = scMeterPeak[id] || 0;
+      const hold = Math.max(p, prev - 0.9);
+      scMeterPeak[id] = hold;
+      const peak = stripEl.querySelector('.ch-v-meter-peak');
+      if (peak) {
+        peak.style.bottom = Math.min(100, hold).toFixed(1) + '%';
+        peak.style.opacity = hold > 1 ? '0.9' : '0';
+      }
     }
 
 
@@ -12162,6 +12296,7 @@
       if (audioCtx && dataGainNodeL && dataGainNodeR) {
         rewireDataBusAudioGraph();
       }
+      try { rewireActiveSfxVoices(); } catch (_) {}
       try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
       try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       updateRClickSyncBadge();
@@ -12483,11 +12618,18 @@
         if (typeof prefs.limiterThresh === 'number') state.limiterThresh = Math.max(-30, Math.min(0, prefs.limiterThresh));
         if (typeof prefs.limiterCeiling === 'number') state.limiterCeiling = Math.max(-12, Math.min(0, prefs.limiterCeiling));
         try { applyLimiterSettings(); } catch (_) {}
-        if (prefs.scMixerEq) state.scMixerEq = prefs.scMixerEq;
+        try { scEnsureRevState(); } catch (_) {}
+        if (prefs.scMixerEq) {
+          state.scMixerEq = prefs.scMixerEq;
+          // Load the saved curve into the runtime buses immediately (they exist already), so
+          // the mixer shows the real EQ before the first note is played.
+          try { restoreScBusEq(prefs.scMixerEq); } catch (_) {}
+        }
         if (prefs.scMixerRev) {
-          try { scEnsureRevState(); } catch (_) {}
           if (typeof prefs.scMixerRev.on === 'boolean') state.revOn = prefs.scMixerRev.on;
+          if (typeof prefs.scMixerRev.muted === 'boolean') state.revMuted = prefs.scMixerRev.muted;
           if (typeof prefs.scMixerRev.amount === 'number') state.revAmount = Math.max(0, Math.min(1, prefs.scMixerRev.amount));
+          if (typeof prefs.scMixerRev.decay === 'number') state.revDecay = Math.max(0.3, Math.min(4.5, prefs.scMixerRev.decay));
           const sends = prefs.scMixerRev.sends || {};
           ['data','metro','perc','sfx'].forEach((k) => { if (typeof sends[k] === 'number') state.busRev[k] = Math.max(0, Math.min(1, sends[k])); });
           if (typeof scApplyRevAll === 'function') { try { scApplyRevAll(); } catch (_) {} }
@@ -12569,6 +12711,9 @@
         if (typeof window.__scSyncLevelsFromState === 'function') {
           window.__scSyncLevelsFromState(prefs && prefs.scLevels ? prefs.scLevels : null, true);
         }
+        // Push the restored EQ / reverb / master / RTA state into the mixer UI now that prefs
+        // have finished loading (the mixer IIFE initialised before this await completed).
+        if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole();
       } catch (_) {}
 
       syncPercGrooveControlsUI();
@@ -13847,7 +13992,7 @@
   let curBus = 'perc';
   let masterOn = true;
   let rtaOn = true;
-  let _rtaTarget = 'master';
+  let _rtaTarget = 'perc'; // must match _rtaFollowBus from the very first paint
   let _rtaFollowBus = true; // true => RTA follows the channel being edited; false => always MAIN OUT
   let _rtaTapped = [];
 
@@ -13893,9 +14038,9 @@
   function scEnableRevReturn() {
     if (!state.revOn) {
       state.revOn = true;
+      state.revMuted = false;
       try { scApplyRevAll(); } catch (_) {}
-      const mix = $('scFxReverbMix'); if (mix) { mix.classList.add('is-on'); mix.textContent = 'MIX: ON'; }
-      const mute = $('scFxReverbMute'); if (mute) { mute.classList.remove('is-muted'); mute.setAttribute('aria-pressed', 'false'); }
+      try { syncReverbUI(); } catch (_) {}
     }
   }
   function scSyncFaderUIMode() {
@@ -13920,6 +14065,11 @@
         if (f) { f.disabled = false; f.min = '0'; f.max = '1.5'; f.step = '0.01'; f.value = String(v); }
         if (db) db.textContent = scDb(v);
       }
+      // Reflect the disabled state on the custom fader immediately (pointer lock + styling).
+      if (f) {
+        const well = f.closest('.v-fader-well');
+        if (well) well.classList.toggle('is-disabled', !!f.disabled);
+      }
     });
   }
   function setScSendMode(on) { _scRevSendMode = on; scSyncFaderUIMode(); }
@@ -13927,28 +14077,42 @@
 
   /* ---------------- Channel strip faders / mute / solo / pan ---------------- */
   function setBusLevel(id, val) {
+    const v = Math.max(0, Math.min(1.5, Number(val) || 0));
     const pan = state.busPan[id] || 0;
-    const lf = 1 - Math.max(0, pan);
-    const rf = 1 - Math.max(0, -pan);
-    const L = val * lf, R = val * rf;
-    if (id === 'data') { state[getDataMusicStateKey()] = val; try { applyDataGains(); } catch (_) {} }
-    else if (id === 'dataclick') { state[getDataClickStateKey()] = val; try { applyDataGains(); } catch (_) {} }
+    if (id === 'data') { state[getDataMusicStateKey()] = v; try { applyDataGains(); } catch (_) {} }
+    else if (id === 'dataclick') { state[getDataClickStateKey()] = v; try { applyDataGains(); } catch (_) {} }
     else if (id === 'metro') {
-      // Metronome click is mono, hard-routed to the click channel (L/R). The fader /
-      // MUTE / SOLO only change LEVEL on that side — never pan it to the centre.
-      const side = (state.clickChannel === 'L') ? 'L' : 'R';
-      state.gainL = (side === 'L') ? val : 0;
-      state.gainR = (side === 'R') ? val : 0;
+      // The METRO fader is a LEVEL trim for the click side only.
+      // The other side keeps whatever the user set on the L/R faders in SETUP.
+      if ((state.clickChannel === 'L')) state.gainL = v; else state.gainR = v;
       try { applyClickGains(); } catch (_) {}
     }
-    else if (id === 'perc') { state.percGainL = L; state.percGainR = R; try { applyPercGains(); } catch (_) {} }
-    else if (id === 'sfx') { state.sfxGain = val; try { applySfxGains(); } catch (_) {} }
+    else if (id === 'perc') {
+      // PERC is dual-mono and hard-routed (e.g. ≥1.0 on PERC R, 0.0 on the click side). Rescale
+      // the existing L/R ratio instead of forcing two equal sides on every fader move.
+      const curL = Math.max(0, Number(state.percGainL) || 0);
+      const curR = Math.max(0, Number(state.percGainR) || 0);
+      const curMax = Math.max(curL, curR);
+      let ratioL = 0, ratioR = 0;
+      if (curMax > 0.001) { ratioL = curL / curMax; ratioR = curR / curMax; }
+      else if ((state.clickChannel === 'R')) ratioL = 1; else ratioR = 1;
+      let L = v * ratioL, R = v * ratioR;
+      if (pan > 0) L *= (1 - pan); else if (pan < 0) R *= (1 + pan);
+      state.percGainL = Math.max(0, Math.min(1.5, L));
+      state.percGainR = Math.max(0, Math.min(1.5, R));
+      try { applyPercGains(); } catch (_) {}
+    }
+    else if (id === 'sfx') {
+      state.sfxGain = v;
+      try { applySfxGains(); } catch (_) {}
+    }
   }
   function applyStrip(id) {
-    const audible = !scMute[id] && (scSolo == null || scSolo === id);
     const ownVal = Number.isFinite(scGain[id]) ? scGain[id] : 1;
-    const outVal = audible ? ownVal : 0;
-    setBusLevel(id, outVal);
+    // The fader only ever writes the channel's real level. Mute/Solo is a separate
+    // post-EQ gain stage, so a muted channel no longer flattens its saved gain to 0.
+    setBusLevel(id, ownVal);
+    scApplyBusMuteSolo(id);
     if (!_scRevSendMode) {
       const f = $('scCtlFader-' + id);
       if (f) f.value = String(ownVal);
@@ -13956,8 +14120,7 @@
       if (db) db.textContent = scDb(ownVal);
     }
     const strip = document.querySelector('.fader-strip[data-bus="' + id + '"]');
-    if (strip) strip.classList.toggle('is-silenced', !audible);
-    try { scSetMeter(id, outVal); } catch (_) {}
+    if (strip) strip.classList.toggle('is-silenced', !scIsBusAudible(id));
     try { syncAllMixerSlidersUI(); } catch (_) {}
   }
   BUSES.forEach((id) => {
@@ -14012,6 +14175,7 @@
     const sel = $('scEqBusSel'); if (sel) sel.value = curBus;
     document.querySelectorAll('[data-sc-bus]').forEach((p) => p.classList.toggle('active', p.dataset.scBus === curBus));
     document.querySelectorAll('.fader-strip[data-bus]').forEach((s) => s.classList.toggle('is-selected', s.dataset.bus === curBus));
+    $('scMasterStrip')?.classList.remove('is-selected');
     const pan = $('scBusPan'); if (pan) pan.value = String(state.busPan[curBus] || 0);
     const pv = $('scBusPanVal'); if (pv) pv.textContent = (state.busPan[curBus] || 0) < -0.02 ? 'L' : (state.busPan[curBus] || 0) > 0.02 ? 'R' : 'C';
     const rev = $('scBusRev'); if (rev) rev.value = String(state.busRev[curBus] || 0);
@@ -14020,28 +14184,44 @@
     try { scEqSyncSinglePanel(); } catch (_) {} // keep the active-band panel in sync on bus change/init
   }
 
-  // RTA follows the selected bus (ported from Rhythm Box setRtaSource); defaults to master out.
+  // RTA follows the selected bus (ported from Rhythm Box setRtaSource). It taps the POST-EQ
+  // output of the bus, so EQ moves are visible in the spectrum. MAIN OUT taps the master.
   function setRtaSource(target) {
     if (!rtaAnalyserNode) return;
     _rtaTapped.forEach((n) => { if (n) try { n.disconnect(rtaAnalyserNode); } catch (_) {} });
     _rtaTapped = [];
     try { if (masterOutGain) masterOutGain.disconnect(rtaAnalyserNode); } catch (_) {}
     const map = {
-      data: [getDataMusicNode()],
-      dataclick: [getDataClickNode()],
-      metro: [clickGainL, clickGainR],
-      perc: [percGainNodeL, percGainNodeR],
-      sfx: [sfxGainNodeL, sfxGainNodeR]
+      data: scGetBusPostNodes('data'),
+      dataclick: scGetBusPostNodes('dataclick'),
+      metro: scGetBusPostNodes('metro'),
+      perc: scGetBusPostNodes('perc'),
+      sfx: scGetBusPostNodes('sfx')
     };
-    const nodes = (target === 'master' || !map[target]) ? [masterOutGain] : map[target];
+    const nodes = (target === 'master' || !map[target] || !map[target].length) ? [masterOutGain] : map[target];
     nodes.forEach((n) => { if (!n) return; try { n.connect(rtaAnalyserNode); _rtaTapped.push(n); } catch (_) {} });
   }
   const switchRtaSource = (followBus) => { _rtaFollowBus = followBus; _rtaTarget = followBus ? curBus : 'master'; setRtaSource(_rtaTarget); syncRtaSourceBtn(); };
-  function syncRtaSourceBtn() { const b = $('scRtaSourceBtn'); if (b) { const onMain = !_rtaFollowBus || _rtaTarget === 'master'; b.textContent = onMain ? 'RTA: MAIN' : 'RTA: BUS'; b.classList.toggle('btn-eq-on', _rtaFollowBus && _rtaTarget !== 'master'); } }
+  function syncRtaSourceBtn() {
+    const b = $('scRtaSourceBtn');
+    if (!b) return;
+    b.textContent = _rtaFollowBus ? 'RTA: BUS' : 'RTA: MAIN';
+    b.classList.toggle('btn-eq-on', _rtaFollowBus);
+    b.setAttribute('aria-pressed', String(_rtaFollowBus));
+  }
   $('scRtaSourceBtn')?.addEventListener('click', () => switchRtaSource(!_rtaFollowBus));
   document.querySelectorAll('[data-sc-bus]').forEach((p) => p.addEventListener('click', () => { curBus = p.dataset.scBus; curBus = BUSES.includes(curBus) ? curBus : 'perc'; syncBusTarget(); if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); } }));
   document.querySelectorAll('[data-sc-sel]').forEach((b) => b.addEventListener('click', () => { curBus = b.dataset.scSel; curBus = BUSES.includes(curBus) ? curBus : 'perc'; syncBusTarget(); if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); } }));
   $('scEqBusSel')?.addEventListener('change', (e) => { curBus = e.target.value; curBus = BUSES.includes(curBus) ? curBus : 'perc'; syncBusTarget(); if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); } });
+  // MAIN OUT can be selected directly (it used to be a dead button that also stayed highlighted).
+  $('scSelectMaster')?.addEventListener('click', () => {
+    document.querySelectorAll('.fader-strip[data-bus]').forEach((s) => s.classList.remove('is-selected'));
+    $('scMasterStrip')?.classList.add('is-selected');
+    _rtaFollowBus = false;
+    _rtaTarget = 'master';
+    setRtaSource('master');
+    syncRtaSourceBtn();
+  });
 
   $('scBusPan')?.addEventListener('input', () => {
     state.busPan[curBus] = Number($('scBusPan').value);
@@ -14055,9 +14235,8 @@
     // (otherwise the wet gain stays 0 while revOn is off -> "เอฟเฟกต์ไม่ออก").
     if (!state.revOn && state.busRev[curBus] > 0) {
       state.revOn = true;
-      const rbtn = $('btnScRevOn'); if (rbtn) { rbtn.setAttribute('aria-pressed', 'true'); rbtn.textContent = 'REVERB: ON'; }
-      const mix = $('scFxReverbMix'); if (mix) { mix.classList.add('is-on'); mix.textContent = 'MIX: ON'; }
-      const mute = $('scFxReverbMute'); if (mute) { mute.classList.remove('is-muted'); mute.setAttribute('aria-pressed', 'false'); }
+      state.revMuted = false;
+      try { syncReverbUI(); } catch (_) {}
     }
     const rv = $('scBusRevVal'); if (rv) rv.textContent = pct(state.busRev[curBus]);
     try { scApplyRevAll(); } catch (_) {}
@@ -14076,7 +14255,7 @@
     const s = scBusEq[curBus] || (scBusEq[curBus] = { on: false, bands: BAND_DEFAULTS.map((d) => ({ type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true })) });
     const on = !!s.on;
     const eo = $('scEqOnBtn');
-    if (eo) { eo.setAttribute('aria-pressed', String(on)); eo.textContent = on ? 'EQ: ON' : 'EQ: OFF'; eo.classList.toggle('is-on', on); }
+    if (eo) { eo.setAttribute('aria-pressed', String(on)); eo.textContent = on ? 'EQ: ON' : 'EQ: OFF'; eo.classList.toggle('is-on', on); eo.classList.toggle('btn-eq-on', on); }
     const hB = $('btnStageHpf'); if (hB) { hB.textContent = s.hpfEnabled ? 'HPF: ON' : 'HPF: OFF'; hB.classList.toggle('is-on', !!s.hpfEnabled); }
     const hR = $('rngStageHpfFreq'); if (hR) hR.value = String(Math.round(s.hpfFreq || 80));
     const hV = $('valStageHpfFreq'); if (hV) hV.textContent = fmtFreq(s.hpfFreq || 80);
@@ -14101,7 +14280,7 @@
     $('scEqGain' + i)?.addEventListener('input', () => {
       const s = scBusEq[curBus]; if (!s) return;
       const v = Number($('scEqGain' + i).value);
-      s.bands[i].gain = v; s.on = true;
+      s.bands[i].gain = v; s.on = true; scEqHydrated = true;
       const gv = $('scEqGainVal' + i); if (gv) gv.textContent = v.toFixed(1) + ' dB';
       try { scApplyBusEq(curBus); } catch (_) {}
       drawEqCurve(); syncEqLed();
@@ -14110,7 +14289,7 @@
     $('scEqFreq' + i)?.addEventListener('input', () => {
       const s = scBusEq[curBus]; if (!s) return;
       const v = logSliderToFreq(Number($('scEqFreq' + i).value));
-      s.bands[i].freq = v; s.on = true;
+      s.bands[i].freq = v; s.on = true; scEqHydrated = true;
       const fv = $('scEqFreqVal' + i); if (fv) fv.textContent = fmtFreq(v);
       try { scApplyBusEq(curBus); } catch (_) {}
       drawEqCurve(); syncEqLed();
@@ -14119,7 +14298,7 @@
     $('scEqQ' + i)?.addEventListener('input', () => {
       const s = scBusEq[curBus]; if (!s) return;
       const v = Number($('scEqQ' + i).value);
-      s.bands[i].Q = v; s.on = true;
+      s.bands[i].Q = v; s.on = true; scEqHydrated = true;
       const qv = $('scEqQVal' + i); if (qv) qv.textContent = fmtQ(v);
       try { scApplyBusEq(curBus); } catch (_) {}
       drawEqCurve(); syncEqLed();
@@ -14127,14 +14306,14 @@
     });
     $(BAND_TYPE[i])?.addEventListener('change', () => {
       const s = scBusEq[curBus]; if (!s) return;
-      s.bands[i].type = $(BAND_TYPE[i]).value; s.on = true;
+      s.bands[i].type = $(BAND_TYPE[i]).value; s.on = true; scEqHydrated = true;
       try { scApplyBusEq(curBus); } catch (_) {}
       drawEqCurve(); syncEqLed();
       try { persistConsolePreferences(); } catch (_) {}
     });
     $(BAND_PWR[i])?.addEventListener('click', () => {
       const s = scBusEq[curBus]; if (!s) return;
-      s.bands[i].enabled = (s.bands[i].enabled !== false) ? false : true;
+      s.bands[i].enabled = (s.bands[i].enabled !== false) ? false : true; scEqHydrated = true;
       $(BAND_PWR[i]).classList.toggle('is-on', s.bands[i].enabled);
       try { scApplyBusEq(curBus); } catch (_) {}
       drawEqCurve(); syncEqLed();
@@ -14143,7 +14322,7 @@
     $(BAND_RESET[i])?.addEventListener('click', () => {
       const s = scBusEq[curBus]; if (!s) return;
       const d = BAND_DEFAULTS[i];
-      s.bands[i] = { type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true };
+      s.bands[i] = { type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true }; scEqHydrated = true;
       $(BAND_PWR[i]).classList.add('is-on');
       try { scApplyBusEq(curBus); } catch (_) {}
       loadEqUI(); syncEqLed();
@@ -14152,7 +14331,7 @@
   }
   $('scEqOnBtn')?.addEventListener('click', () => {
     const s = scBusEq[curBus]; if (!s) return;
-    s.on = !s.on;
+    s.on = !s.on; scEqHydrated = true;
     loadEqUI(); syncEqLed();
     try { scApplyBusEq(curBus); } catch (_) {}
     try { persistConsolePreferences(); } catch (_) {}
@@ -14160,7 +14339,7 @@
   // HPF (Low-Cut) controls
   $('btnStageHpf')?.addEventListener('click', () => {
     const s = scBusEq[curBus]; if (!s) return;
-    s.hpfEnabled = !s.hpfEnabled;
+    s.hpfEnabled = !s.hpfEnabled; scEqHydrated = true;
     loadEqUI(); syncEqLed(); drawEqCurve();
     try { scApplyBusEq(curBus); } catch (_) {}
     try { persistConsolePreferences(); } catch (_) {}
@@ -14168,7 +14347,7 @@
   $('rngStageHpfFreq')?.addEventListener('input', () => {
     const s = scBusEq[curBus]; if (!s) return;
     s.hpfFreq = parseInt($('rngStageHpfFreq').value, 10) || 80;
-    s.hpfEnabled = true;
+    s.hpfEnabled = true; scEqHydrated = true;
     const v = $('valStageHpfFreq'); if (v) v.textContent = fmtFreq(s.hpfFreq);
     const b = $('btnStageHpf'); if (b) { b.textContent = 'HPF: ON'; b.classList.add('is-on'); }
     try { scApplyBusEq(curBus); } catch (_) {}
@@ -14178,7 +14357,7 @@
   $('selStageHpfSlope')?.addEventListener('change', () => {
     const s = scBusEq[curBus]; if (!s) return;
     s.hpfSlope = normalizeCutSlope($('selStageHpfSlope').value);
-    s.hpfEnabled = true;
+    s.hpfEnabled = true; scEqHydrated = true;
     const b = $('btnStageHpf'); if (b) { b.textContent = 'HPF: ON'; b.classList.add('is-on'); }
     try { scApplyBusEq(curBus); } catch (_) {}
     drawEqCurve(); syncEqLed();
@@ -14187,7 +14366,7 @@
   // LPF (High-Cut) controls
   $('btnStageLpf')?.addEventListener('click', () => {
     const s = scBusEq[curBus]; if (!s) return;
-    s.lpfEnabled = !s.lpfEnabled;
+    s.lpfEnabled = !s.lpfEnabled; scEqHydrated = true;
     loadEqUI(); syncEqLed(); drawEqCurve();
     try { scApplyBusEq(curBus); } catch (_) {}
     try { persistConsolePreferences(); } catch (_) {}
@@ -14195,7 +14374,7 @@
   $('rngStageLpfFreq')?.addEventListener('input', () => {
     const s = scBusEq[curBus]; if (!s) return;
     s.lpfFreq = parseInt($('rngStageLpfFreq').value, 10) || 18000;
-    s.lpfEnabled = true;
+    s.lpfEnabled = true; scEqHydrated = true;
     const v = $('valStageLpfFreq'); if (v) v.textContent = fmtFreq(s.lpfFreq);
     const b = $('btnStageLpf'); if (b) { b.textContent = 'LPF: ON'; b.classList.add('is-on'); }
     try { scApplyBusEq(curBus); } catch (_) {}
@@ -14205,7 +14384,7 @@
   $('selStageLpfSlope')?.addEventListener('change', () => {
     const s = scBusEq[curBus]; if (!s) return;
     s.lpfSlope = normalizeCutSlope($('selStageLpfSlope').value);
-    s.lpfEnabled = true;
+    s.lpfEnabled = true; scEqHydrated = true;
     const b = $('btnStageLpf'); if (b) { b.textContent = 'LPF: ON'; b.classList.add('is-on'); }
     try { scApplyBusEq(curBus); } catch (_) {}
     drawEqCurve(); syncEqLed();
@@ -14223,7 +14402,7 @@
     s.lpfEnabled = Boolean(p.lpfEnabled);
     s.lpfFreq = p.lpfFreq ?? 18000;
     s.lpfSlope = normalizeCutSlope(p.lpfSlope ?? 12);
-    s.on = !Boolean(p.eqBypass);
+    s.on = !Boolean(p.eqBypass); scEqHydrated = true;
     s.bands = (p.eq || []).map((b) => ({ type: b.type || 'peaking', freq: b.freq, Q: b.q, gain: b.gain, enabled: b.enabled !== false }));
     try { scApplyBusEq(curBus); } catch (_) {}
     loadEqUI(); syncEqLed();
@@ -14233,7 +14412,7 @@
     const s = scBusEq[curBus];
     if (!s) return;
     s.bands = BAND_DEFAULTS.map((d) => ({ type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true }));
-    s.on = false;
+    s.on = false; scEqHydrated = true;
     s.hpfEnabled = false; s.hpfFreq = 80; s.hpfSlope = 12;
     s.lpfEnabled = false; s.lpfFreq = 18000; s.lpfSlope = 12;
     try { scApplyBusEq(curBus); } catch (_) {}
@@ -14261,6 +14440,7 @@
   const curEqCfg = () => scBusEq[curBus];
   const curEqBand = (i) => { const s = curEqCfg(); return (s && s.bands && s.bands[i]) || null; };
   function eqCommit() {
+    scEqHydrated = true; // an edit is authoritative: persist the runtime curve from now on
     try { scApplyBusEq(curBus); } catch (_) {}
     drawEqCurve(); syncEqLed();
     try { persistConsolePreferences(); } catch (_) {}
@@ -14370,33 +14550,52 @@
 
   /* ---------------- FX REVERB strip ---------------- */
   function rebuildReverbImpulse(decay) {
-    if (!audioCtx || !scRevConvolver) return;
+    if (!audioCtx || !scRevConvolverL || !scRevConvolverR) return;
     try {
-      const rate = audioCtx.sampleRate, n = Math.floor(rate * decay);
-      const buf = audioCtx.createBuffer(2, n, rate);
-      for (let c = 0; c < 2; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2.0); }
-      scRevConvolver.buffer = buf;
+      // Same damped-noise generator as the initial build, so changing DECAY no longer turns
+      // the reverb from a warm tail into raw white noise.
+      scRevConvolverL.buffer = scMakeRevImpulse(audioCtx, decay);
+      scRevConvolverR.buffer = scMakeRevImpulse(audioCtx, decay);
     } catch (_) {}
+  }
+  // One place that paints the whole reverb UI from state, so it also stays correct after the
+  // saved settings load (the controls used to initialise before prefs finished loading).
+  function syncReverbUI() {
+    scEnsureRevState();
+    const on = !!state.revOn;
+    const muted = !!state.revMuted;
+    const btn = $('btnScRevOn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? 'REVERB: ON' : 'REVERB: OFF';
+      btn.classList.toggle('btn-eq-on', on);
+    }
+    const mix = $('scFxReverbMix');
+    if (mix) { mix.classList.toggle('is-on', on); mix.textContent = on ? 'MIX: ON' : 'MIX: OFF'; }
+    const mute = $('scFxReverbMute');
+    if (mute) { mute.classList.toggle('is-muted', muted); mute.setAttribute('aria-pressed', String(muted)); }
+    const rr = $('scRevReturn');
+    if (rr) rr.value = String(state.revAmount ?? 0.5);
+    const rrv = $('scRevReturnVal');
+    if (rrv) rrv.textContent = pct(state.revAmount ?? 0.5);
+    const rd = $('scRevDecay');
+    if (rd) rd.value = String(state.revDecay ?? 1.6);
+    const rdv = $('scRevDecayVal');
+    if (rdv) rdv.textContent = Number(state.revDecay ?? 1.6).toFixed(1) + 's';
   }
   const revReturn = $('scRevReturn');
   if (revReturn) {
-    const init = typeof state.revAmount === 'number' ? state.revAmount : 0.5;
-    revReturn.value = String(init);
-    const rv = $('scRevReturnVal'); if (rv) rv.textContent = pct(init);
     revReturn.addEventListener('input', () => {
       state.revAmount = Number(revReturn.value);
       const rv = $('scRevReturnVal'); if (rv) rv.textContent = pct(state.revAmount);
       if (!state.revOn) state.revOn = true;
       try { scSetRevWet(); } catch (_) {}
+      syncReverbUI();
       try { persistConsolePreferences(); } catch (_) {}
-      const mix = $('scFxReverbMix'); if (mix) { mix.classList.add('is-on'); mix.textContent = 'MIX: ON'; }
     });
   }
   const revDecay = $('scRevDecay');
   if (revDecay) {
-    if (typeof state.revDecay !== 'number') state.revDecay = 1.6;
-    revDecay.value = String(state.revDecay);
-    const rv = $('scRevDecayVal'); if (rv) rv.textContent = state.revDecay.toFixed(1) + 's';
     revDecay.addEventListener('input', () => {
       state.revDecay = Number(revDecay.value);
       const rv = $('scRevDecayVal'); if (rv) rv.textContent = state.revDecay.toFixed(1) + 's';
@@ -14406,36 +14605,37 @@
   }
   $('scFxReverbMix')?.addEventListener('click', () => {
     state.revOn = !state.revOn;
-    const mix = $('scFxReverbMix');
-    if (mix) { mix.classList.toggle('is-on', state.revOn); mix.textContent = state.revOn ? 'MIX: ON' : 'MIX: OFF'; }
-    const mute = $('scFxReverbMute'); if (mute) mute.classList.remove('is-muted');
+    if (state.revOn) state.revMuted = false; // unmute when explicitly turning the return on
     try { scSetRevWet(); } catch (_) {}
-    const btn = $('btnScRevOn'); if (btn) { btn.setAttribute('aria-pressed', String(state.revOn)); btn.textContent = state.revOn ? 'REVERB: ON' : 'REVERB: OFF'; }
+    syncReverbUI();
     try { persistConsolePreferences(); } catch (_) {}
   });
   $('scFxReverbMute')?.addEventListener('click', () => {
-    state.revOn = !state.revOn;
-    const mute = $('scFxReverbMute');
-    if (mute) { mute.classList.toggle('is-muted', !state.revOn); mute.setAttribute('aria-pressed', String(!state.revOn)); }
-    const mix = $('scFxReverbMix');
-    if (mix) { mix.classList.toggle('is-on', state.revOn); mix.textContent = state.revOn ? 'MIX: ON' : 'MIX: OFF'; }
+    // Mute is its own state: pressing M while the return is already off must NOT switch it on.
+    state.revMuted = !state.revMuted;
     try { scSetRevWet(); } catch (_) {}
-    const btn = $('btnScRevOn'); if (btn) { btn.setAttribute('aria-pressed', String(state.revOn)); btn.textContent = state.revOn ? 'REVERB: ON' : 'REVERB: OFF'; }
+    syncReverbUI();
     try { persistConsolePreferences(); } catch (_) {}
   });
   $('btnScRevOn')?.addEventListener('click', () => {
     state.revOn = !state.revOn;
-    const btn = $('btnScRevOn'); if (btn) { btn.setAttribute('aria-pressed', String(state.revOn)); btn.textContent = state.revOn ? 'REVERB: ON' : 'REVERB: OFF'; }
-    const mix = $('scFxReverbMix'); if (mix) { mix.classList.toggle('is-on', state.revOn); mix.textContent = state.revOn ? 'MIX: ON' : 'MIX: OFF'; }
-    const mute = $('scFxReverbMute'); if (mute) { mute.classList.toggle('is-muted', !state.revOn); mute.setAttribute('aria-pressed', String(!state.revOn)); }
+    if (state.revOn) state.revMuted = false;
     try { scSetRevWet(); } catch (_) {}
+    syncReverbUI();
     try { persistConsolePreferences(); } catch (_) {}
   });
+  syncReverbUI();
 
   /* ---------------- Master output ---------------- */
+  function getMasterGain() {
+    // NOTE: `|| 1` turned a legitimate 0 (fader at -∞) into full scale. Use a nullish check so
+    // pulling MAIN OUT all the way down really mutes the mix instead of slamming back to 0 dB.
+    const g = Number(state.masterOutGain);
+    return Number.isFinite(g) ? Math.max(0, Math.min(1.5, g)) : 1;
+  }
   function setMaster() {
     if (!masterOutGain) return;
-    try { masterOutGain.gain.setTargetAtTime(masterOn ? (state.masterOutGain || 1) : 0, audioCtx.currentTime, 0.006); } catch (_) {}
+    try { masterOutGain.gain.setTargetAtTime(masterOn ? getMasterGain() : 0, audioCtx.currentTime, 0.006); } catch (_) {}
   }
 
   function syncLimiterUI() {
@@ -14466,8 +14666,8 @@
   $('limiterCeilingSlider')?.addEventListener('change', () => { try { persistConsolePreferences(); } catch (_) {} });
   const mf = $('scMasterFader');
   if (mf) {
-    mf.value = String(state.masterOutGain || 1);
-    const md = $('scMasterDb'); if (md) md.textContent = toDb(state.masterOutGain || 1);
+    mf.value = String(getMasterGain());
+    const md = $('scMasterDb'); if (md) md.textContent = toDb(getMasterGain());
     mf.addEventListener('input', () => {
       state.masterOutGain = Number(mf.value);
       const md = $('scMasterDb'); if (md) md.textContent = toDb(state.masterOutGain);
@@ -14481,7 +14681,18 @@
     setMaster();
   });
   $('btnScMasterReset')?.addEventListener('click', () => {
-    [['perc', 1], ['data', 1], ['dataclick', 1], ['metro', 1], ['sfx', 0.85]].forEach(([k, v]) => { scGain[k] = v; state.busPan[k] = 0; applyStrip(k); });
+    // Reset also clears MUTE/SOLO, otherwise a forgotten solo keeps other channels silent.
+    scSolo = null;
+    BUSES.forEach((k) => { scMute[k] = false; });
+    document.querySelectorAll('[data-sc-solo]').forEach((b) => { b.classList.remove('is-solo'); b.setAttribute('aria-pressed', 'false'); });
+    document.querySelectorAll('[data-sc-mute]').forEach((b) => { b.classList.remove('is-muted'); b.setAttribute('aria-pressed', 'false'); });
+    [['perc', 1], ['data', 1], ['dataclick', 1], ['metro', 1], ['sfx', 0.85]].forEach(([k, v]) => {
+      scGain[k] = v;
+      state.busPan[k] = 0;
+      if (k === 'perc') { state.percGainL = (state.clickChannel === 'R') ? v : 0; state.percGainR = (state.clickChannel === 'R') ? 0 : v; }
+      if (k === 'metro') { if (state.clickChannel === 'L') state.gainL = v; else state.gainR = v; }
+      applyStrip(k);
+    });
     state.masterOutGain = 1; masterOn = true;
     state.limiterOn = true; state.limiterThresh = 0; state.limiterCeiling = -0.5; // reset returns limiter to ON (transparent default)
     try { applyLimiterSettings(); } catch (_) {}
@@ -14575,7 +14786,7 @@
   function eqHitTestBand(x, y) {
     const s = scBusEq[curBus];
     if (!s) return -1;
-    let bestIdx = -1, bestDist = 28; // generous tap target for touch
+    let bestIdx = -1, bestDist = 28 * eqCanvasDpr; // generous tap target for touch (scaled to device pixels)
     const consider = (idx, x0, y0) => { const d = Math.hypot(x - x0, y - y0); if (d < bestDist) { bestDist = d; bestIdx = idx; } };
     if (Array.isArray(s.bands)) s.bands.forEach((b, i) => {
       if (!b) return;
@@ -14592,10 +14803,14 @@
   // Keep the canvas buffer at its on-screen size (× devicePixelRatio) so the
   // EQ curve / RTA waveform render sharp instead of being CSS-stretched into
   // a low-res, pixelated image. Guarded, so it only reallocates on a real change.
+  // The canvas backing store is in DEVICE pixels, so every dot radius / font size / tap
+  // radius in drawEqCurve() must be scaled by the same factor or it shrinks on iPad/Retina.
+  let eqCanvasDpr = 1;
   function fitEqCanvas() {
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const pr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    eqCanvasDpr = pr;
     const w = Math.max(320, Math.round(rect.width * pr));
     const h = Math.max(120, Math.round(rect.height * pr));
     if (canvas.width !== w || canvas.height !== h) {
@@ -14608,33 +14823,34 @@
   function drawEqCurve() {
     const ctx = canvas.getContext('2d');
     const w = canvas.width, h = canvas.height;
+    const k = eqCanvasDpr || 1;
     ctx.clearRect(0, 0, w, h);
     const f2x = eqFreqToX;
     const d2y = eqDbToY;
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = Math.max(1, k * 0.8);
     [50, 100, 250, 500, 1000, 2000, 5000, 10000].forEach((f) => { const x = Math.round(f2x(f)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); });
     [-12, -6, 0, 6, 12].forEach((db) => { const y = Math.round(d2y(db)) + 0.5; ctx.strokeStyle = db === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.07)'; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); });
     if (rtaOn && rtaData && rtaData.length) {
       let any = false;
       for (let i = 0; i < RTA_BINS; i++) { if (rtaData[i] > 0.01 || rtaPeaks[i] > 0.01) any = true; }
       if (any) {
-        const grad = ctx.createLinearGradient(0, 8, 0, h);
+        const grad = ctx.createLinearGradient(0, 8 * k, 0, h);
         grad.addColorStop(0, 'rgba(92,232,200,0.50)'); grad.addColorStop(0.55, 'rgba(63,193,165,0.24)'); grad.addColorStop(1, 'rgba(63,193,165,0.03)');
         ctx.beginPath(); ctx.moveTo(0, h);
-        for (let i = 0; i < RTA_BINS; i++) { const x = ((i + 0.5) / RTA_BINS) * w, y = h - rtaData[i] * (h - 10); ctx.lineTo(x, y); }
+        for (let i = 0; i < RTA_BINS; i++) { const x = ((i + 0.5) / RTA_BINS) * w, y = h - rtaData[i] * (h - 10 * k); ctx.lineTo(x, y); }
         ctx.lineTo(w, h); ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
         ctx.beginPath();
-        for (let i = 0; i < RTA_BINS; i++) { const x = ((i + 0.5) / RTA_BINS) * w, y = h - rtaData[i] * (h - 10); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
-        ctx.strokeStyle = 'rgba(110,240,210,0.68)'; ctx.lineWidth = 1.25; ctx.stroke();
+        for (let i = 0; i < RTA_BINS; i++) { const x = ((i + 0.5) / RTA_BINS) * w, y = h - rtaData[i] * (h - 10 * k); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+        ctx.strokeStyle = 'rgba(110,240,210,0.68)'; ctx.lineWidth = 1.25 * k; ctx.stroke();
         ctx.beginPath();
-        for (let i = 0; i < RTA_BINS; i++) { const x = ((i + 0.5) / RTA_BINS) * w, y = h - rtaPeaks[i] * (h - 10); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
-        ctx.strokeStyle = 'rgba(190,255,240,0.42)'; ctx.lineWidth = 1; ctx.stroke();
+        for (let i = 0; i < RTA_BINS; i++) { const x = ((i + 0.5) / RTA_BINS) * w, y = h - rtaPeaks[i] * (h - 10 * k); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+        ctx.strokeStyle = 'rgba(190,255,240,0.42)'; ctx.lineWidth = k; ctx.stroke();
       }
-      ctx.fillStyle = 'rgba(110,240,210,0.62)'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'right';
-      ctx.fillText('RTA - ' + (_rtaTarget === 'master' ? 'MAIN OUT' : (BUS_LABELS[_rtaTarget] || BUS_LABELS[curBus] || 'MAIN OUT')), w - 6, 11); ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(110,240,210,0.62)'; ctx.font = `bold ${9 * k}px monospace`; ctx.textAlign = 'right';
+      ctx.fillText('RTA - ' + (_rtaTarget === 'master' ? 'MAIN OUT' : (BUS_LABELS[_rtaTarget] || BUS_LABELS[curBus] || 'MAIN OUT')), w - 6 * k, 11 * k); ctx.textAlign = 'left';
     }
-    ctx.fillStyle = 'rgba(255,255,255,0.38)'; ctx.font = '9px monospace';
-    [['100', 100], ['500', 500], ['1k', 1000], ['4k', 4000], ['10k', 10000]].forEach(([lbl, f]) => ctx.fillText(lbl, f2x(f) + 2, h - 3));
+    ctx.fillStyle = 'rgba(255,255,255,0.38)'; ctx.font = `${9 * k}px monospace`;
+    [['100', 100], ['500', 500], ['1k', 1000], ['4k', 4000], ['10k', 10000]].forEach(([lbl, f]) => ctx.fillText(lbl, f2x(f) + 2 * k, h - 3 * k));
     const s = scBusEq[curBus];
     const bypass = !(s && s.on);
     const dbArr = eqResponseDb(EQ_FREQS);
@@ -14645,9 +14861,13 @@
     ctx.fillStyle = bypass ? 'rgba(140,148,160,0.12)' : 'rgba(229,147,38,0.22)'; ctx.fill();
     ctx.beginPath();
     for (let i = 0; i < EQ_FREQS.length; i++) { const x = f2x(EQ_FREQS[i]), y = d2y(dbArr[i]); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
-    ctx.strokeStyle = bypass ? '#7a828f' : '#f5a623'; ctx.lineWidth = 2; ctx.stroke();
-    if (!bypass && s && s.bands) {
-      const colors = ['#e86b43', '#e5a926', '#3fc1a5', '#5aa6ff'];
+    ctx.strokeStyle = bypass ? '#7a828f' : '#f5a623'; ctx.lineWidth = 2 * k; ctx.stroke();
+    // Points stay visible (dimmed) while EQ is bypassed, otherwise turning the EQ off made
+    // every draggable point disappear and there was no way to select a band again.
+    if (s && s.bands) {
+      const colors = bypass
+        ? ['#6f7683', '#6f7683', '#6f7683', '#6f7683']
+        : ['#e86b43', '#e5a926', '#3fc1a5', '#5aa6ff'];
       const bandNames = ['LOW', 'LO-MID', 'HI-MID', 'HIGH'];
       s.bands.forEach((b, i) => {
         if (!b) return;
@@ -14658,10 +14878,10 @@
         const isActive = i === _eqCanvasDragBand || i === _eqCanvasHoverBand;
         const off = b.enabled === false;
         const col = colors[i] || '#f5a623';
-        if (isActive) { ctx.beginPath(); ctx.arc(bx, by, 9, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill(); }
-        ctx.beginPath(); ctx.arc(bx, by, isActive ? 9 : 7, 0, Math.PI * 2);
+        if (isActive) { ctx.beginPath(); ctx.arc(bx, by, 9 * k, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill(); }
+        ctx.beginPath(); ctx.arc(bx, by, (isActive ? 9 : 7) * k, 0, Math.PI * 2);
         ctx.fillStyle = off ? '#1b2028' : col;
-        ctx.fill(); ctx.strokeStyle = off ? col : '#0b0d10'; ctx.lineWidth = isActive ? 3 : 2; ctx.stroke();
+        ctx.fill(); ctx.strokeStyle = off ? col : '#0b0d10'; ctx.lineWidth = (isActive ? 3 : 2) * k; ctx.stroke();
       });
       // HPF / LPF draggable points (on the zero line)
       const cutCols = { hpf: '#5aa6ff', lpf: '#c792ea' };
@@ -14670,11 +14890,11 @@
         const f = Number(s[n.key]) || n.def;
         const bx = eqFreqToX(f), by = eqDbToY(0);
         const isActive = idx === _eqActiveBand || idx === _eqCanvasDragBand || idx === _eqCanvasHoverBand;
-        if (isActive) { ctx.beginPath(); ctx.arc(bx, by, 9, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill(); }
-        ctx.beginPath(); ctx.arc(bx, by, isActive ? 8.5 : 6.5, 0, Math.PI * 2);
-        ctx.fillStyle = cutCols[n.which]; ctx.fill(); ctx.strokeStyle = '#0b0d10'; ctx.lineWidth = isActive ? 3 : 2; ctx.stroke();
-        ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = 'bold 8px monospace'; ctx.textAlign = 'center';
-        ctx.fillText(n.which.toUpperCase(), Math.max(8, Math.min(w - 8, bx)), by - 13); ctx.textAlign = 'left';
+        if (isActive) { ctx.beginPath(); ctx.arc(bx, by, 9 * k, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill(); }
+        ctx.beginPath(); ctx.arc(bx, by, (isActive ? 8.5 : 6.5) * k, 0, Math.PI * 2);
+        ctx.fillStyle = bypass ? '#6f7683' : cutCols[n.which]; ctx.fill(); ctx.strokeStyle = '#0b0d10'; ctx.lineWidth = (isActive ? 3 : 2) * k; ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = `bold ${8 * k}px monospace`; ctx.textAlign = 'center';
+        ctx.fillText(n.which.toUpperCase(), Math.max(8 * k, Math.min(w - 8 * k, bx)), by - 13 * k); ctx.textAlign = 'left';
       });
       // white selection ring around the currently active point
       if (_eqActiveBand >= 0) {
@@ -14685,8 +14905,8 @@
           else if (n.kind === 'cut') { ax = eqFreqToX(Number(s[n.key]) || n.def); ay = eqDbToY(0); }
           if (ax != null) {
             // Strong, touch-friendly selection ring: outer accent halo + bright core ring
-            ctx.beginPath(); ctx.arc(ax, ay, 12, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fill(); ctx.strokeStyle = 'rgba(120,255,225,0.45)'; ctx.lineWidth = 1; ctx.stroke();
-            ctx.beginPath(); ctx.arc(ax, ay, 8, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2; ctx.stroke();
+            ctx.beginPath(); ctx.arc(ax, ay, 12 * k, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fill(); ctx.strokeStyle = 'rgba(120,255,225,0.45)'; ctx.lineWidth = k; ctx.stroke();
+            ctx.beginPath(); ctx.arc(ax, ay, 8 * k, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2 * k; ctx.stroke();
           }
         }
       }
@@ -14697,15 +14917,15 @@
           ? hb.type.toUpperCase()
           : ((hb.gain || 0) > 0 ? '+' : '') + (hb.gain || 0).toFixed(1) + ' dB';
         const hudText = `${bandNames[hudIdx]} · ${fmtFreq(hb.freq)} · ${gainTxt} · Q ${Number(hb.Q || 1).toFixed(1)}`;
-        ctx.font = 'bold 9px monospace';
-        const tw = ctx.measureText(hudText).width + 10;
+        ctx.font = `bold ${9 * k}px monospace`;
+        const tw = ctx.measureText(hudText).width + 10 * k;
         ctx.fillStyle = 'rgba(11,13,16,0.86)';
-        ctx.fillRect(4, 3, tw, 14);
+        ctx.fillRect(4 * k, 3 * k, tw, 14 * k);
         ctx.strokeStyle = colors[hudIdx] || '#f5a623';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(4.5, 3.5, tw - 1, 13);
+        ctx.lineWidth = k;
+        ctx.strokeRect(4.5 * k, 3.5 * k, tw - k, 13 * k);
         ctx.fillStyle = '#f2f5f9';
-        ctx.fillText(hudText, 9, 13);
+        ctx.fillText(hudText, 9 * k, 13 * k);
       }
     }
   }
@@ -14733,6 +14953,7 @@
       const sOn = !!(s.on && on);
       pwr.setAttribute('aria-pressed', String(sOn)); pwr.textContent = sOn ? 'ON' : 'OFF'; pwr.classList.toggle('btn-eq-on', sOn);
     }
+    document.querySelectorAll('[data-sc-eq-point]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.scEqPoint) === _eqActiveBand));
     if (typeSel && n.kind === 'band' && n.b) typeSel.value = n.b.type || 'peaking';
     if (slopeSel && n.kind === 'cut') slopeSel.value = String(normalizeCutSlope(s[n.slope]));
     const gainEl = $('scEqActiveGain'), gainVal = $('scEqActiveGainVal');
@@ -14756,22 +14977,33 @@
     const gainEl = $('scEqActiveGain'), freqEl = $('scEqActiveFreq'), qEl = $('scEqActiveQ');
     const gainVal = $('scEqActiveGainVal'), freqVal = $('scEqActiveFreqVal'), qVal = $('scEqActiveQVal');
     const typeSel = $('scEqActiveType'), slopeSel = $('scEqActiveSlope'), pwr = $('scEqActivePwr'), reset = $('scEqActiveReset');
+    const markEqOnUI = () => {
+      const s = scBusEq[curBus]; if (!s || s.on) return;
+      s.on = true;
+      const eo = $('scEqOnBtn');
+      if (eo) { eo.setAttribute('aria-pressed', 'true'); eo.textContent = 'EQ: ON'; eo.classList.add('btn-eq-on', 'is-on'); }
+    };
     const apply = () => {
       const n = scEqNode(_eqActiveBand); if (!n) return;
       const s = scBusEq[curBus]; if (!s) return;
+      // Editing any parameter (or pressing the panel power button) turns the EQ on, matching
+      // the behaviour of the band cards. Previously it stayed stuck on "OFF".
+      markEqOnUI();
       if (n.kind === 'band' && n.b) {
-        if (typeSel) n.b.type = typeSel.value;
+        if (typeSel && typeSel.value) n.b.type = typeSel.value;
         if (gainEl) { n.b.gain = Number(gainEl.value); if (gainVal) gainVal.textContent = (n.b.gain > 0 ? '+' : '') + n.b.gain.toFixed(1) + ' dB'; }
       } else if (n.kind === 'cut') { if (slopeSel) s[n.slope] = normalizeCutSlope(slopeSel.value); }
       if (freqEl) { const v = logSliderToFreq(Number(freqEl.value)); if (n.kind === 'band' && n.b) n.b.freq = v; else if (n.kind === 'cut') s[n.key] = Math.max(n.min, Math.min(n.max, v)); if (freqVal) freqVal.textContent = fmtFreq(n.kind === 'band' ? (n.b ? n.b.freq : 1000) : (s[n.key] || n.def)); }
       if (qEl && n.kind === 'band' && n.b) { n.b.Q = Number(qEl.value); if (qVal) qVal.textContent = Number(n.b.Q).toFixed(1); }
       eqCommit();
+      scEqSyncSinglePanel();
     };
     gainEl?.addEventListener('input', apply); freqEl?.addEventListener('input', apply); qEl?.addEventListener('input', apply);
     typeSel?.addEventListener('change', apply); slopeSel?.addEventListener('change', apply);
     pwr?.addEventListener('click', () => {
       const n = scEqNode(_eqActiveBand); if (!n) return; const s = scBusEq[curBus]; if (!s) return;
       if (n.kind === 'band') { if (n.b) n.b.enabled = !(n.b.enabled === false); } else { s[n.en] = !s[n.en]; }
+      if (n.kind === 'band' ? (n.b && n.b.enabled !== false) : !!s[n.en]) markEqOnUI();
       scEqSyncSinglePanel(); eqCommit();
     });
     reset?.addEventListener('click', () => {
@@ -14782,7 +15014,7 @@
     });
     attachInlineEqEdit(gainVal, () => { const n = scEqNode(_eqActiveBand); const b = n && n.kind === 'band' ? n.b : null; return b ? Number(b.gain ?? 0).toFixed(1) : null; }, (raw) => {
       const n = scEqNode(_eqActiveBand); const b = n && n.kind === 'band' ? n.b : null; if (!b) return;
-      const v = parseFloat(String(raw).replace(/db/i, '')); if (!Number.isFinite(v)) return; b.gain = Math.max(-15, Math.min(15, Math.round(v * 10) / 10)); eqCommit();
+      const v = parseFloat(String(raw).replace(/db/i, '')); if (!Number.isFinite(v)) return; b.gain = Math.max(-15, Math.min(15, Math.round(v * 10) / 10)); markEqOnUI(); eqCommit();
     });
     attachInlineEqEdit(freqVal, () => { const n = scEqNode(_eqActiveBand); if (!n) return null; return n.kind === 'band' ? (n.b ? Math.round(n.b.freq || 1000) : 1000) : Math.round((scBusEq[curBus] || {})[n.key] || n.def); }, (raw) => {
       const n = scEqNode(_eqActiveBand); if (!n) return; const hz = parseTypedFreqHz(raw); if (!Number.isFinite(hz)) return;
@@ -14790,10 +15022,26 @@
     });
     attachInlineEqEdit(qVal, () => { const n = scEqNode(_eqActiveBand); const b = n && n.kind === 'band' ? n.b : null; return b ? Number(b.Q || 1).toFixed(1) : null; }, (raw) => {
       const n = scEqNode(_eqActiveBand); const b = n && n.kind === 'band' ? n.b : null; if (!b) return;
-      const v = parseFloat(raw); if (!Number.isFinite(v)) return; b.Q = Math.max(0.3, Math.min(10, Math.round(v * 10) / 10)); eqCommit();
+      const v = parseFloat(raw); if (!Number.isFinite(v)) return; b.Q = Math.max(0.3, Math.min(10, Math.round(v * 10) / 10)); markEqOnUI(); eqCommit();
     });
   }
   bindScEqSinglePanel();
+
+  // Compact point selector: LOW / LO-MID / HI-MID / HIGH / HPF / LPF. The 4-band cards are
+  // hidden inside the mixer layout, so this keeps every band reachable even when EQ is OFF.
+  function selectEqPoint(idx) {
+    _eqActiveBand = idx;
+    _eqCanvasHoverBand = idx;
+    scEqSyncSinglePanel();
+    if (canvas && canvas.scrollIntoView) { /* canvas already on screen */ }
+    drawEqCurve();
+  }
+  document.querySelectorAll('[data-sc-eq-point]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectEqPoint(Number(btn.dataset.scEqPoint));
+      document.querySelectorAll('[data-sc-eq-point]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.scEqPoint) === _eqActiveBand));
+    });
+  });
 
   // Interactive EQ canvas: tap/drag points (EQ bands, HPF, LPF) — wheel = Q, dblclick = reset
   canvas.addEventListener('pointerdown', (ev) => {
@@ -14925,14 +15173,13 @@
           if (norm > rtaPeaks[i]) rtaPeaks[i] = norm; else rtaPeaks[i] = Math.max(0, rtaPeaks[i] - 0.008);
         }
       }
-      if (masterAnalyser) {
-        const mL = $('scMasterMeterL'), mR = $('scMasterMeterR');
-        if (mL || mR) {
-          const lvl = analyserLevel(masterAnalyser);
-          const p = Math.max(0, Math.min(100, (Math.max(-48, 20 * Math.log10(Math.max(1e-4, lvl))) + 48) / 48 * 100));
-          if (mL) mL.style.height = p.toFixed(1) + '%';
-          if (mR) mR.style.height = p.toFixed(1) + '%';
-        }
+      const mL = $('scMasterMeterL'), mR = $('scMasterMeterR');
+      if (mL || mR) {
+        const toPct = (lvl) => Math.max(0, Math.min(100, (Math.max(-48, 20 * Math.log10(Math.max(1e-4, lvl))) + 48) / 48 * 100));
+        // L and R are metered independently: a click-only signal on the right must not move
+        // the left (FOH) meter.
+        if (mL) mL.style.height = toPct(analyserLevel(masterAnalyserL || masterAnalyser)).toFixed(1) + '%';
+        if (mR) mR.style.height = toPct(analyserLevel(masterAnalyserR || masterAnalyser)).toFixed(1) + '%';
       }
       fitEqCanvas();
       drawEqCurve();
@@ -14948,7 +15195,8 @@
   }
   $('btnScRta')?.addEventListener('click', () => {
     rtaOn = !rtaOn;
-    const b = $('btnScRta'); if (b) { b.setAttribute('aria-pressed', String(rtaOn)); b.textContent = rtaOn ? 'RTA: ON' : 'RTA: OFF'; }
+    const b = $('btnScRta');
+    if (b) { b.setAttribute('aria-pressed', String(rtaOn)); b.textContent = rtaOn ? 'RTA: ON' : 'RTA: OFF'; b.classList.toggle('btn-eq-on', rtaOn); }
   });
 
   /* ---------------- init ---------------- */
@@ -14957,24 +15205,25 @@
   syncEqLed();
   syncRtaSourceBtn();
   setMaster();
-  const revB = $('btnScRevOn');
-  const revOnState = !!state.revOn;
-  if (revB) { revB.setAttribute('aria-pressed', String(revOnState)); revB.textContent = revOnState ? 'REVERB: ON' : 'REVERB: OFF'; }
-  const mixB = $('scFxReverbMix');
-  if (mixB) { mixB.classList.toggle('is-on', revOnState); mixB.textContent = revOnState ? 'MIX: ON' : 'MIX: OFF'; }
-  if (state.revAmount) { const rv = $('scRevReturn'); if (rv) rv.value = String(state.revAmount); const rr = $('scRevReturnVal'); if (rr) rr.textContent = pct(state.revAmount); }
+  syncReverbUI();
   window.__scGetLevels = function () {
     return { data: scGain.data, dataclick: scGain.dataclick, metro: scGain.metro, perc: scGain.perc, sfx: scGain.sfx };
   };
   window.__scSyncConsole = function () {
     BUSES.forEach(function (k) { ensureBusEq(k); try { scApplyBusEq(k); } catch (_) {} });
+    try { scApplyAllBusMuteSolo(); } catch (_) {}
     syncBusTarget();
     syncEqLed();
     if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); }
     setMaster();
+    try { syncReverbUI(); } catch (_) {}
+    const mf2 = $('scMasterFader');
+    if (mf2) { mf2.value = String(getMasterGain()); const md = $('scMasterDb'); if (md) md.textContent = toDb(getMasterGain()); }
   };
   window.__scSyncLevelsFromState = function (savedPos = null, applyAudio = true) {
-    scGain.metro = Math.max(0, Number(state.gainL) || 0, Number(state.gainR) || 0);
+    scGain.metro = state.clickChannel === 'L'
+      ? Math.max(0, Number(state.gainL) || 0)
+      : Math.max(0, Number(state.gainR) || 0);
     scGain.data = Math.max(0, Number(state[getDataMusicStateKey()]) || 0);
     scGain.dataclick = Math.max(0, Number(state[getDataClickStateKey()]) || 0);
     scGain.perc = Math.max(0, Number(state.percGainL) || 0, Number(state.percGainR) || 0);
@@ -14998,8 +15247,8 @@
     }
     const mf3 = $('scMasterFader');
     if (mf3) {
-      mf3.value = String(state.masterOutGain || 1);
-      const md3 = $('scMasterDb'); if (md3) md3.textContent = toDb(state.masterOutGain || 1);
+      mf3.value = String(getMasterGain());
+      const md3 = $('scMasterDb'); if (md3) md3.textContent = toDb(getMasterGain());
     }
     try { syncLimiterUI(); } catch (_) {}
   };

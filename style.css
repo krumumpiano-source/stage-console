@@ -4405,6 +4405,8 @@ input[type="range"].v-fader-input::-webkit-slider-thumb {
 
 /* Custom vertical fader (replaces the rotated native input's broken rendering) */
 .v-fader-well { touch-action: none; }
+.v-fader-well.is-disabled { opacity: 0.35; cursor: not-allowed; }
+.v-fader-well.is-disabled .v-fader-custom-thumb { opacity: 0.5; }
 .v-fader-custom-track {
   position: absolute;
   left: 50%;
@@ -5581,6 +5583,23 @@ input[type="range"].v-fader-input::-webkit-slider-thumb {
 .sc-eq-single-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sc-eq-single-dot { width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0; }
 .sc-eq-single-head strong { font-family: var(--font-mono); font-size: 0.82rem; letter-spacing: 0.05em; }
+.sc-eq-point-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.sc-eq-point-chip {
+  padding: 2px 6px;
+  min-height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink-sec);
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  cursor: pointer;
+}
+.sc-eq-point-chip.is-active {
+  border-color: var(--accent);
+  color: var(--accent-hi);
+  background: rgba(229, 147, 38, 0.16);
+}
 .sc-eq-spacer { flex: 1 1 auto; }
 .sc-eq-single-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sc-eq-single-label { width: 42px; flex-shrink: 0; font-family: var(--font-mono); font-size: 0.68rem; color: var(--ink-sec); }

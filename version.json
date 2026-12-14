@@ -1,9 +1,29 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.1.12",
+  "version": "1.1.13",
   "releaseDate": "2026-12-14",
-  "summary": "STAGE CONSOLE 1.1.12 — แก้หน้าค้าง 'กำลังโหลด...' บน iPad (เปิดไวจากแคชทันที + ป้องกัน Service Worker ตัดไฟล์ JS กลางคัน)",
+  "summary": "STAGE CONSOLE 1.1.13 — แก้บัคมิกเซอร์ทั้งระบบ: MAIN OUT ที่ 0 ไม่เด้งกลับ, SFX ควบคุมแพดครบ 64 แพด, Reverb ไม่รั่วข้ามแชนแนล, PERC ไม่ถูกบังคับ L+R และ Mute/Solo ไม่ล้างค่า Gain",
   "changelog": [
+    {
+      "version": "1.1.13",
+      "date": "2026-12-14",
+      "title": "Mixer/Audio Graph Fixes — MAIN OUT, SFX Pads, Reverb Isolation, EQ & Meters",
+      "fixed": [
+        "MAIN OUT ลากลงสุดที่ 0 (-∞ dB) แล้วไม่เด้งกลับเป็น 0 dB อีก และค่าที่บันทึกไว้ยังคงอยู่หลังรีโหลด",
+        "ช่อง SFX (Fader / Mute / Solo / EQ / Reverb / Meter) ควบคุม MPC Pad ทั้ง 64 แพด โดย DATA / CLICK ยังเลือกข้างออกเสียงถูกต้อง",
+        "Reverb แยกอิสระซ้าย/ขวา (mono convolver + wet return ต่อข้าง) — เสียงคลิกไม่รั่วออก PA และเสียงเพลงไม่รั่วเข้าหูฟัง และจุด Send เป็น Post-EQ/Post-Fader",
+        "PERC ไม่ถูกบังคับเปิดทั้ง L และ R ตอนบูต/ขยับเฟดเดอร์อีก (คงสัดส่วน L/R เดิม) และช่อง METRO ไม่ล้างค่าอีกข้าง",
+        "Mute / Solo ใช้สเตจเกนหลัง EQ แยกต่างหาก ไม่เขียน 0 ทับค่า Gain ใน state/ฐานข้อมูลอีก",
+        "ค่า EQ 4 แบนด์โหลดกลับขึ้นหน้ามิกเซอร์ทันทีตอนเปิดแอป และไม่ถูกเขียนทับด้วยค่า Flat",
+        "แผง EQ: เพิ่มตัวเลือก Hi-Shelf, จุดบนกราฟยังแสดงเมื่อ EQ ปิด, ขยับสไลเดอร์/กด Power เปิด EQ ได้, เพิ่มปุ่มเลือกย่าน LOW–LPF",
+        "ปุ่ม EQ: OFF / REVERB: OFF ไม่ค้างสีเขียวอีก และสถานะซิงก์กับค่าจริง",
+        "Reverb: UI ซิงก์หลังโหลดค่า, บันทึกค่า DECAY, ใช้ impulse เริ่มต้น 1.6s และ rebuild ด้วย lowpass ให้โทนเดิม, ปุ่ม Mute ไม่สลับไปเปิด Reverb",
+        "SEND mode: ช่อง CLICK ที่ disabled ลากไม่ได้, ดับเบิลแท็ปรีเซ็ตเฟดเดอร์ทำงาน, ค่าเริ่มต้น SEND = 0% และ Reset เคลียร์ Mute/Solo",
+        "MAIN OUT VU แยก L/R จริง, VU รายช่องใช้สัญญาณเสียงและขีด Peak ไม่ค้างที่ 0%, RTA วัดหลัง EQ และสถานะปุ่ม MAIN/BUS ตรงกัน",
+        "AUTO NORM จำกัดไม่เกิน 1.5 และวัดเฉพาะแชนแนลเพลง ไม่ไปเร่ง DATA CLICK",
+        "จุด EQ บนกราฟและระยะแตะขยายตาม devicePixelRatio สำหรับ iPad/Retina, เพิ่ม listener ปุ่ม MAIN OUT และเลิกติดกรอบเลือกค้าง"
+      ]
+    },
     {
       "version": "1.1.12",
       "date": "2026-12-14",

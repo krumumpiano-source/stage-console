@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.1.12" />
+  <link rel="stylesheet" href="./style.css?v=1.1.13" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -59,7 +59,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.12</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.13</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -285,7 +285,7 @@ OFF</button>
         <span id="autoLinkBadge" class="tag" style="display:none;">METRO → R · PERC → L</span>
         <div id="beatLeds" class="beat-row" aria-label="Beat LED Indicator"></div>
         <div id="scMixerTopButtons" class="sc-mixer-top-buttons" aria-label="Mixer quick controls">
-          <button type="button" id="btnScRevOn" class="btn-sm btn-eq-on" aria-pressed="false" title="เปิด/ปิด Reverb Return">REVERB: OFF</button>
+          <button type="button" id="btnScRevOn" class="btn-sm" aria-pressed="false" title="เปิด/ปิด Reverb Return">REVERB: OFF</button>
           <button type="button" id="btnScEqFlat" class="btn-sm" title="รีเซ็ต EQ ของช่องที่กำลังแก้ทั้งหมด">EQ Flat</button>
           <button type="button" id="autoHandoffBtn" class="btn-sm btn-on guard" aria-pressed="true" title="AUTO HANDOFF: สลับเมโทรนอม/เพอร์คัสชันให้ถูกข้างอัตโนมัติตามเพลง">AUTO HANDOFF: ON</button>
           <button type="button" id="btnScMasterReset" class="btn-sm btn-stop" title="รีเซ็ต Master + Fader ทุกช่องกลับค่าเริ่มต้น">Reset</button>
@@ -991,7 +991,7 @@ OFF</button>
             <div class="section-head" style="flex-wrap:wrap;gap:8px;">
               <div>
                 <span class="section-label">APP VERSION &amp; SOFTWARE UPDATE</span>
-                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.12</div>
+                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.13</div>
                 <div id="updateStatusText" class="dim-txt" style="font-size:0.74rem;margin-top:2px;">กดปุ่มเพื่อตรวจสอบเวอร์ชันล่าสุด</div>
               </div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1083,7 +1083,7 @@ OFF</button>
             <option value="warm_live">Warm Stage Master</option>
           </select>
           <button type="button" id="scEqFlatBtn" class="btn-sm" title="รีเซ็ต EQ ช่องที่กำลังแก้กลับ 0 dB (Flat)">Flat</button>
-          <button type="button" id="scEqOnBtn" class="btn-sm btn-eq-on" aria-pressed="false">EQ: OFF</button>
+          <button type="button" id="scEqOnBtn" class="btn-sm" aria-pressed="false">EQ: OFF</button>
         </div>
       </div>
       <div class="stage-eq-workspace">
@@ -1104,7 +1104,9 @@ OFF</button>
               <select id="scEqType0" class="sb-type-sel" aria-label="Low filter type" title="ประเภทฟิลเตอร์ LOW">
                 <option value="lowshelf">Shelf</option>
                 <option value="peaking">Bell</option>
+                <option value="highshelf">Hi-Shelf</option>
                 <option value="highpass">Lo-Cut</option>
+                <option value="lowpass">Hi-Cut</option>
                 <option value="notch">Notch</option>
               </select>
               <b id="scEqGainVal0">0.0 dB</b>
@@ -1130,6 +1132,8 @@ OFF</button>
                 <option value="notch">Notch</option>
                 <option value="lowshelf">Lo-Shf</option>
                 <option value="highshelf">Hi-Shf</option>
+                <option value="highpass">Lo-Cut</option>
+                <option value="lowpass">Hi-Cut</option>
               </select>
               <b id="scEqGainVal1">0.0 dB</b>
               <button type="button" class="sb-reset-btn" id="scEqBandReset1" title="รีเซ็ตจุด LO-MID">r</button>
@@ -1154,6 +1158,8 @@ OFF</button>
                 <option value="notch">Notch</option>
                 <option value="lowshelf">Lo-Shf</option>
                 <option value="highshelf">Hi-Shf</option>
+                <option value="highpass">Lo-Cut</option>
+                <option value="lowpass">Hi-Cut</option>
               </select>
               <b id="scEqGainVal2">0.0 dB</b>
               <button type="button" class="sb-reset-btn" id="scEqBandReset2" title="รีเซ็ตจุด HI-MID">r</button>
@@ -1176,6 +1182,8 @@ OFF</button>
               <select id="scEqType3" class="sb-type-sel" aria-label="High filter type" title="ประเภทฟิลเตอร์ HIGH">
                 <option value="highshelf">Shelf</option>
                 <option value="peaking">Bell</option>
+                <option value="lowshelf">Lo-Shelf</option>
+                <option value="highpass">Lo-Cut</option>
                 <option value="lowpass">Hi-Cut</option>
                 <option value="notch">Notch</option>
               </select>
@@ -1202,9 +1210,18 @@ OFF</button>
         <div class="sc-eq-single-head">
           <span class="sc-eq-single-dot" id="scEqActiveDot"></span>
           <strong id="scEqActiveName">LOW</strong>
+          <div class="sc-eq-point-chips" role="group" aria-label="เลือกย่าน EQ">
+            <button type="button" class="sc-eq-point-chip is-active" data-sc-eq-point="0">LOW</button>
+            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="1">LO-MID</button>
+            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="2">HI-MID</button>
+            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="3">HIGH</button>
+            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="4">HPF</button>
+            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="5">LPF</button>
+          </div>
           <select id="scEqActiveType" class="sb-type-sel" aria-label="Active band filter type">
-            <option value="lowshelf">Shelf</option>
+            <option value="lowshelf">Lo-Shelf</option>
             <option value="peaking">Bell</option>
+            <option value="highshelf">Hi-Shelf</option>
             <option value="highpass">Lo-Cut</option>
             <option value="lowpass">Hi-Cut</option>
             <option value="notch">Notch</option>
@@ -1217,7 +1234,7 @@ OFF</button>
             <option value="48">48dB</option>
           </select>
           <span class="sc-eq-spacer"></span>
-          <button type="button" id="scEqActivePwr" class="btn-sm btn-eq-on" aria-pressed="false">EQ: OFF</button>
+          <button type="button" id="scEqActivePwr" class="btn-sm" aria-pressed="false">OFF</button>
           <button type="button" id="scEqActiveReset" class="btn-sm" title="รีเซ็ตจุดที่เลือกกลับค่าเริ่มต้น">RESET</button>
         </div>
         <div class="sc-eq-single-row" data-sc-row="gain">
@@ -1299,7 +1316,7 @@ OFF</button>
     </aside>
 
     <!-- DOCKED RIGHT-SIDE MAIN OUT MASTER CHANNEL -->
-    <aside class="s1-master-strip is-selected" id="scMasterStrip" aria-label="Master Output Channel">
+    <aside class="s1-master-strip" id="scMasterStrip" aria-label="Master Output Channel">
       <div class="s1-ch-identity s1-id-main">
         <span class="s1-ch-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18V6m5 12V10m5 8V4m5 14v-7"/></svg></span>
         <span class="s1-ch-name-top">MAIN OUT</span>
@@ -1850,7 +1867,7 @@ OFF</button>
       <div class="trim-modal-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span id="updateModalTitle" class="pane-title" style="color:var(--accent-hi);">ข้อมูลเวอร์ชัน &amp; การอัปเดต</span>
-          <span id="updateModalVerBadge" class="tag data">v1.1.12</span>
+          <span id="updateModalVerBadge" class="tag data">v1.1.13</span>
         </div>
         <button type="button" id="updateModalCloseBtn" class="btn-sm">ปิด</button>
       </div>
@@ -1910,6 +1927,6 @@ OFF</button>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.1.12" defer></script>
+  <script src="./js/app.js?v=1.1.13" defer></script>
 </body>
 </html>
