@@ -1,9 +1,25 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.1.10",
-  "releaseDate": "2026-12-12",
-  "summary": "STAGE CONSOLE 1.1.10 — แยกช่อง DATA CLICK ในมิกเซอร์ (EQ/ความดังเมโทรนอมฝังแยกจากดนตรี)", 
+  "version": "1.1.11",
+  "releaseDate": "2026-12-14",
+  "summary": "STAGE CONSOLE 1.1.11 — เปิดไว/ออฟไลน์ทันทีข้ามอัปเดต, แพทเทิร์นเพอคัสชั่นพร้อมเล่นทันที, แยกแคชเสียงถาวร + แก้ DATA CLICK/Reverb/Mixer",
   "changelog": [
+    {
+      "version": "1.1.11",
+      "date": "2026-12-14",
+      "title": "iPad Instant Start, Persistent Offline Audio & Mixer/DATA CLICK Fixes",
+      "added": [
+        "แยกแคชไฟล์เสียง (stage-console-audio-v1) ถาวรใน Service Worker — อัปเดตโค้ดใหม่ก็ไม่ลบไฟล์เสียง 80 MB และทยอยเก็บออฟไลน์พื้นหลังอัตโนมัติ",
+        "โหลดเฉพาะ Active Metronome Kit (~150 KB) ตอนกด START และโหลด SFX Pad แบบ On-Demand ทันทีที่กด"
+      ],
+      "fixed": [
+        "แก้แพทเทิร์นเพอคัสชั่นไม่ทำงาน/โหลดช้า: โหลดโครงแพทเทิร์นก่อนโหลดเสียงจริง พร้อม preload ล่วงหน้าตอนเปลี่ยนแพทเทิร์นระหว่างเล่น",
+        "แก้เสียงคลิก (R) รั่วเข้า Reverb ช่อง DATA ออกลำโพง PA และรองรับ CLICK CH = L/R ครบทั้งมิกเซอร์ EQ/RTA/Meter",
+        "แก้ Fader มิกเซอร์ซิงค์กับหน้า Data/IndexedDB และไม่ทำระดับเสียงร่วงเป็น 0 ตอนกด Mute/Solo",
+        "แก้ปุ่ม Flat ล้าง EQ เฉพาะช่องที่เลือก, แก้ชื่อ Lo-Cut/Hi-Cut สลับกัน และจัด Grid มิกเซอร์ 5 ช่องพอดีจอ iPad",
+        "แก้ dedupeDuplicateSongs ให้อ่านทีละเรคคอร์ดด้วย cursor ลดการใช้ RAM บน iPad Safari"
+      ]
+    },
     {
       "version": "1.1.10",
       "date": "2026-12-12",

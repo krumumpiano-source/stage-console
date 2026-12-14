@@ -1,5 +1,6 @@
-const APP_VERSION = '1.1.10';
-const CACHE_NAME = `stage-console-v${APP_VERSION}`;
+const APP_VERSION = '1.1.11';
+const SHELL_CACHE = `stage-console-shell-v${APP_VERSION}`;
+const AUDIO_CACHE = 'stage-console-audio-v1';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -10,16 +11,12 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      // Cache ONLY the app shell on install so the FIRST launch is fast. Previously we
-      // pre-cached every audio/sample file here, which made first-time load very slow.
-      // Audio is now cached on-demand by the fetch handler (cache-first) the first time
-      // it is played.
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      // Cache ONLY the app shell on install so the FIRST launch is fast.
+      // Audio is cached persistently in AUDIO_CACHE (survives code updates).
       await Promise.all(
         SHELL_ASSETS.map((url) => cache.add(new Request(url, { cache: 'reload' })))
       );
-      // Take over as soon as the shell is cached so the app (which guards against
-      // reloading mid-performance) picks up the fresh build automatically.
       try { self.skipWaiting(); } catch (_) {}
     })
   );
@@ -36,7 +33,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key !== SHELL_CACHE && key !== AUDIO_CACHE)
           .map((key) => caches.delete(key))
       )
     )
@@ -96,15 +93,16 @@ self.addEventListener('fetch', (event) => {
 
   if (isShell) {
     event.respondWith(
-      fetchWithTimeout(new Request(event.request.url, { cache: 'no-cache' }), 1200)
+      fetchWithTimeout(new Request(event.request.url, { cache: 'no-cache' }), 900)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
             const clone = networkResponse.clone();
+            const canonicalUrl = reqUrl.origin + reqUrl.pathname;
             event.waitUntil(
-              caches.open(CACHE_NAME).then((cache) =>
+              caches.open(SHELL_CACHE).then((cache) =>
                 isNavigation
-                  ? Promise.all([cache.put(event.request.url, clone.clone()), cache.put('./index.html', clone)])
-                  : cache.put(event.request, clone)
+                  ? Promise.all([cache.put(canonicalUrl, clone.clone()), cache.put('./index.html', clone)])
+                  : cache.put(canonicalUrl, clone)
               )
             );
           }
@@ -119,16 +117,48 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Pure Cache-First for all other same-origin static assets (.wav, .png, etc.): instant start.
+  const isAudioAsset =
+    reqUrl.pathname.includes('/audio/') ||
+    /\.(wav|mp3|m4a|ogg|flac|aac)$/i.test(reqUrl.pathname);
+
+  if (isAudioAsset) {
+    const canonicalAudioUrl = reqUrl.origin + reqUrl.pathname;
+    event.respondWith(
+      caches.open(AUDIO_CACHE).then((audioCache) =>
+        audioCache.match(canonicalAudioUrl, { ignoreSearch: true }).then((cachedAudio) => {
+          if (cachedAudio) return cachedAudio;
+          return caches.match(event.request, { ignoreSearch: true }).then((legacyCached) => {
+            if (legacyCached) {
+              event.waitUntil(audioCache.put(canonicalAudioUrl, legacyCached.clone()));
+              return legacyCached;
+            }
+            return fetchWithTimeout(event.request, 3500)
+              .then((networkResponse) => {
+                if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+                  const clone = networkResponse.clone();
+                  event.waitUntil(audioCache.put(canonicalAudioUrl, clone));
+                }
+                return networkResponse;
+              })
+              .catch(() => Response.error());
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Pure Cache-First for all other same-origin static assets (.png, etc.): instant start.
   event.respondWith(
     caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
       if (cachedResponse) return cachedResponse;
-      return fetchWithTimeout(event.request, 5000)
+      return fetchWithTimeout(event.request, 3500)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
             const clone = networkResponse.clone();
+            const canonicalUrl = reqUrl.origin + reqUrl.pathname;
             event.waitUntil(
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone))
+              caches.open(SHELL_CACHE).then((cache) => cache.put(canonicalUrl, clone))
             );
           }
           return networkResponse;

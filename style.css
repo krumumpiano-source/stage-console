@@ -4192,6 +4192,11 @@ input[type="range"].v-fader-input::-webkit-slider-thumb { -webkit-appearance:non
   box-shadow: 0 0 0 1px rgba(240, 161, 58, 0.45), inset 0 0 14px rgba(240, 161, 58, 0.08);
 }
 
+/* MUTE / SOLO silenced channel: keep the fader readable, just dim the strip */
+.fader-strip.is-silenced .v-fader-well,
+.fader-strip.is-silenced .ch-v-meter { opacity: 0.42; }
+.fader-strip.is-silenced .fader-db-readout { opacity: 0.55; text-decoration: line-through; }
+
 .strip-top-row {
   width: 100%;
   display: flex;
@@ -6384,8 +6389,20 @@ body.sc-mixer-full #rightPane > .pane-head .seg-tabs { margin-left: 0; }
 .rb-mix-console .s1-master-strip .v-fader-scale span:nth-child(2) { color: var(--accent-hi); font-weight: 800; }
 @media (max-width: 960px){ .rb-mix-console .stage-eq-workspace { grid-template-columns: 1fr; } .rb-mix-console .s1-fader-deck { overflow-x:auto; } }
 
-/* Compact 4-bus channel bank for the embedded console */
-.rb-mix-console .digital-fader-bank { grid-template-columns: repeat(4, minmax(96px, 1fr)); }
+/* Compact 5-bus channel bank for the embedded console */
+.rb-mix-console .digital-fader-bank { grid-template-columns: repeat(5, minmax(72px, 1fr)); }
+.rb-mix-console .s1-channels-scroll .s1-fader-bank {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(72px, 1fr));
+  width: 100% !important;
+  min-width: 380px;
+}
+.rb-mix-console .s1-channels-scroll .fader-strip {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 72px;
+  max-width: none;
+}
 .rb-mix-console .s1-fader-deck { flex-direction: row; align-items: stretch; flex: 1 1 auto; min-height: 140px; gap: 6px; }
 .rb-mix-console .s1-channels-scroll { flex: 1 1 auto; min-width: 0; }
 /* Vertical compaction: fit the whole mixer on screen without vertical scrolling */
@@ -6432,6 +6449,7 @@ body.sc-mixer-full #rightPane > .pane-head .seg-tabs { margin-left: 0; }
 .rb-mix-console .s1-master-strip .strip-ms-row button { min-height: 20px; padding: 1px 5px; }
 @media (orientation: portrait){
   .rb-mix-console .digital-fader-bank { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+  .rb-mix-console .s1-channels-scroll .s1-fader-bank { grid-template-columns: repeat(5, minmax(64px, 1fr)); min-width: 340px; }
   .rb-mix-console .s1-fader-deck { flex-direction: column; }
   .rb-mix-console .s1-fx-strip, .rb-mix-console .s1-master-strip { flex: 0 0 auto; width: 100%; flex-direction: row; align-items: center; flex-wrap: wrap; }
 }

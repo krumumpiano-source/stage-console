@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.1.8" />
+  <link rel="stylesheet" href="./style.css?v=1.1.11" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -37,7 +37,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.0.6</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.11</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -969,7 +969,7 @@ OFF</button>
             <div class="section-head" style="flex-wrap:wrap;gap:8px;">
               <div>
                 <span class="section-label">APP VERSION &amp; SOFTWARE UPDATE</span>
-                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.0.6</div>
+                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.11</div>
                 <div id="updateStatusText" class="dim-txt" style="font-size:0.74rem;margin-top:2px;">กดปุ่มเพื่อตรวจสอบเวอร์ชันล่าสุด</div>
               </div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1183,8 +1183,8 @@ OFF</button>
           <select id="scEqActiveType" class="sb-type-sel" aria-label="Active band filter type">
             <option value="lowshelf">Shelf</option>
             <option value="peaking">Bell</option>
-            <option value="highpass">Hi-Cut</option>
-            <option value="lowpass">Lo-Cut</option>
+            <option value="highpass">Lo-Cut</option>
+            <option value="lowpass">Hi-Cut</option>
             <option value="notch">Notch</option>
           </select>
           <select id="scEqActiveSlope" class="sb-type-sel" style="display:none;" aria-label="Active cut slope">
@@ -1266,7 +1266,7 @@ OFF</button>
       <div class="s1-fx-param-box">
         <label class="analog-ctrl"><span class="analog-ctrl-top"><span>DECAY</span><b id="scRevDecayVal">1.6s</b></span><input type="range" id="scRevDecay" min="0.3" max="4.5" step="0.1" value="1.6" /></label>
       </div>
-      <div class="s1-quick-fx-row"><button type="button" id="scFxReverbMix" class="s1-fx-chip is-on" title="เปิด/ปิด Reverb Return (Mix)">MIX: ON</button><button type="button" id="scSendModeBtn" class="s1-fx-chip" title="สลับ fader ของ 4 ช่อง เป็น SEND (เซนด์รีเวิร์บต่อช่อง) หรือ LEVEL (ระดับเสียง)">SEND</button></div>
+      <div class="s1-quick-fx-row"><button type="button" id="scFxReverbMix" class="s1-fx-chip is-on" title="เปิด/ปิด Reverb Return (Mix)">MIX: ON</button><button type="button" id="scSendModeBtn" class="s1-fx-chip" title="สลับ fader ของช่องมิกเซอร์ เป็น SEND (เซนด์รีเวิร์บต่อช่อง) หรือ LEVEL (ระดับเสียง)">SEND</button></div>
       <div class="strip-ms-row"><button type="button" id="scFxReverbMute" class="btn-mute" aria-pressed="false" title="Mute Reverb Return">M</button></div>
       <div class="v-fader-well s1-master-fader-well">
         <div class="v-fader-scale"><span>100</span><span>50</span><span>0</span></div>
@@ -1828,7 +1828,7 @@ OFF</button>
       <div class="trim-modal-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span id="updateModalTitle" class="pane-title" style="color:var(--accent-hi);">ข้อมูลเวอร์ชัน &amp; การอัปเดต</span>
-          <span id="updateModalVerBadge" class="tag data">v1.0.6</span>
+          <span id="updateModalVerBadge" class="tag data">v1.1.11</span>
         </div>
         <button type="button" id="updateModalCloseBtn" class="btn-sm">ปิด</button>
       </div>
@@ -1888,6 +1888,6 @@ OFF</button>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.1.10" defer></script>
+  <script src="./js/app.js?v=1.1.11" defer></script>
 </body>
 </html>

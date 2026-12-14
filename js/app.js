@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.10';
+    const APP_VERSION = '1.1.11';
 
     // ===== UPDATE / INSTALL NUDGE CONTROL =====
     // false = เปิดใช้งานระบบเตือนอัปเดต (แบนเนอร์ / ป้าย / Toast) และปุ่มติดตั้งตามปกติ
@@ -69,12 +69,14 @@
     function normalizeCutSlope(val) { const n = Number(val); return CUT_SLOPE_STAGES[n] ? n : 12; }
     function scEqCreateBus(key, gL, gR, endL, endR) {
       if (!scCtx) return;
-      scBusEq[key] = {
-        on: false,
-        hpfEnabled: false, hpfFreq: 80, hpfSlope: 12,
-        lpfEnabled: false, lpfFreq: 18000, lpfSlope: 12,
-        bands: JSON.parse(JSON.stringify(EB_DEFAULTS))
-      };
+      if (!scBusEq[key] || !Array.isArray(scBusEq[key].bands)) {
+        scBusEq[key] = {
+          on: false,
+          hpfEnabled: false, hpfFreq: 80, hpfSlope: 12,
+          lpfEnabled: false, lpfFreq: 18000, lpfSlope: 12,
+          bands: JSON.parse(JSON.stringify(EB_DEFAULTS))
+        };
+      }
       const mkCut = () => [0, 1, 2, 3].map(() => { const f = scCtx.createBiquadFilter(); f.type = 'peaking'; f.frequency.value = 1000; f.Q.value = 0.707; f.gain.value = 0; return f; });
       const mkEq = () => EB_DEFAULTS.map((d) => { const f = scCtx.createBiquadFilter(); f.type = d.type; f.frequency.value = d.freq; f.Q.value = d.Q; f.gain.value = 0; return f; });
       const mk = (g, end) => {
@@ -936,24 +938,37 @@
     }
 
     // Auto-remove byte-identical duplicate song records (same audio under different ids),
-    // keeping one canonical copy. Safely skips any song that is currently loaded or queued.
+    // keeping one canonical copy. Streams via IndexedDB cursor to avoid loading all audio blobs into RAM.
     async function dedupeDuplicateSongs() {
-      let songs;
-      try { songs = await getAllSongsFromDB(); } catch (_) { return 0; }
-      if (!Array.isArray(songs) || songs.length < 2) return 0;
+      let db;
+      try { db = await openStageDatabase(); } catch (_) { return 0; }
 
       const protectedIds = new Set();
       if (state && state.currentSongId) protectedIds.add(state.currentSongId);
       for (const it of (state && state.setlistItems) || []) if (it && it.songId) protectedIds.add(it.songId);
 
       const groups = new Map();
-      for (const s of songs) {
-        if (!s || !s.audioData || !s.audioData.byteLength) continue;
-        const fp = s.fingerprint || computeAudioFingerprint(s.audioData);
-        if (!fp) continue;
-        if (!groups.has(fp)) groups.set(fp, []);
-        groups.get(fp).push(s);
-      }
+      try {
+        await new Promise((res, rej) => {
+          const tx = db.transaction('songs', 'readonly');
+          const req = tx.objectStore('songs').openCursor();
+          req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return res();
+            const s = c.value;
+            if (s && s.audioData && s.audioData.byteLength) {
+              const fp = s.fingerprint || computeAudioFingerprint(s.audioData);
+              if (fp) {
+                if (!groups.has(fp)) groups.set(fp, []);
+                groups.get(fp).push({ id: s.id, syncedAt: s.syncedAt || 0 });
+              }
+            }
+            c.continue();
+          };
+          req.onerror = () => rej(req.error);
+          tx.onabort = () => rej(tx.error || new Error('IDB dedupe cursor aborted'));
+        });
+      } catch (_) { return 0; }
 
       const idsToDelete = [];
       for (const [, list] of groups) {
@@ -1572,11 +1587,6 @@
     function recomputeVelocityBalanceTrims() {
       const active = Boolean(velAutoBalanceEnabled && liveVelocityPreset && liveVelocityPreset.id !== VELOCITY_PRESET_OFF_ID && liveVelocityPreset.grid);
       velocityBalanceTrims = active ? computeVelocityBalanceTrims(liveVelocityPreset) : null;
-    }
-
-    function getPercVelBalanceMult(instId) {
-      const t = velocityBalanceTrims && velocityBalanceTrims[instId];
-      return t ? t.gainMult : 1;
     }
 
     function populateVelocityPresetSelects() {
@@ -2737,6 +2747,7 @@
         limiterThresh: state.limiterThresh,
         limiterCeiling: state.limiterCeiling,
         scMixerEq: serializeScBusEq(),
+        scLevels: (() => { try { return (typeof window.__scGetLevels === 'function') ? window.__scGetLevels() : null; } catch (_) { return null; } })(),
         scMixerRev: { on: state.revOn, amount: state.revAmount, sends: { ...(state.busRev || {}) } },
         percBank: state.percBank,
         keepScreenAwake: state.keepScreenAwake,
@@ -2836,8 +2847,6 @@
     let limiterL = null;
     let limiterR = null;
     let meterAnalysers = null;
-    let meterRafId = null;
-    const meterStates = {};
     let clickGainL = null;
     let clickGainR = null;
     let percGainNodeL = null;
@@ -3466,22 +3475,15 @@
         percPreviewGainR.connect(limiterR);
         dataGainNodeL = makeMonoGain();
         dataGainNodeR = makeMonoGain();
-        dataGainNodeL.connect(limiterL);
-        dataGainNodeR.connect(limiterR);
         sfxGainNodeL = makeMonoGain();
         sfxGainNodeR = makeMonoGain();
         sfxGainNodeL.connect(limiterL);
         sfxGainNodeR.connect(limiterR);
         // Per-bus 4-band EQ (StageRhythm-style) inserted into the real audio graph
         scCtx = audioCtx;
-        scEqCreateBus('data',      dataGainNodeL,  null,           limiterL, limiterR);
-        scEqCreateBus('dataclick', null,           dataGainNodeR,  limiterL, limiterR);
-        scEqCreateBus('metro',     clickGainL,     clickGainR,     limiterL, limiterR);
-        scEqCreateBus('perc',      percGainNodeL,  percGainNodeR,  limiterL, limiterR);
-        scEqCreateBus('sfx',       sfxGainNodeL,   sfxGainNodeR,   limiterL, limiterR);
-        scApplyAllBusEq();
-        try { restoreScBusEq(state.scMixerEq); } catch (_) {}
-        try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
+        scEqCreateBus('metro', clickGainL,    clickGainR,    limiterL, limiterR);
+        scEqCreateBus('perc',  percGainNodeL, percGainNodeR, limiterL, limiterR);
+        scEqCreateBus('sfx',   sfxGainNodeL,  sfxGainNodeR,  limiterL, limiterR);
         // FX: shared per-bus REVERB send (StageRhythm-style insert FX)
         scEnsureRevState();
         const mkImpulse = (sec, decay) => {
@@ -3505,10 +3507,13 @@
         scRevConvolver = audioCtx.createConvolver(); scRevConvolver.buffer = mkImpulse(2.5, 2.0);
         scRevWet = audioCtx.createGain(); scRevWet.gain.value = 0.5;
         scRevSend.connect(scRevConvolver); scRevConvolver.connect(scRevWet); scRevWet.connect(masterOutGain || masterSafetyGain);
-        [['data', dataGainNodeL, dataGainNodeR], ['metro', clickGainL, clickGainR], ['perc', percGainNodeL, percGainNodeR], ['sfx', sfxGainNodeL, sfxGainNodeR]].forEach(([key, gL, gR]) => {
+        const dataRevGain = audioCtx.createGain();
+        dataRevGain.gain.value = state.busRev.data || 0;
+        dataRevGain.connect(scRevSend);
+        scRevBusIn.data = dataRevGain;
+        [['metro', clickGainL, clickGainR], ['perc', percGainNodeL, percGainNodeR], ['sfx', sfxGainNodeL, sfxGainNodeR]].forEach(([key, gL, gR]) => {
           const g = audioCtx.createGain(); g.gain.value = state.busRev[key] || 0; g.connect(scRevSend); gL.connect(g); gR.connect(g); scRevBusIn[key] = g;
         });
-        scApplyRevAll();
         // Live level meter taps (post-fader, pre-limiter) — analysers act as pass-through sinks
         meterAnalysers = {};
         const mkAna = () => {
@@ -3516,16 +3521,19 @@
           a.fftSize = 512;
           return a;
         };
-        meterAnalysers.dataL = mkAna(); dataGainNodeL.connect(meterAnalysers.dataL);
-        meterAnalysers.dataR = mkAna(); dataGainNodeR.connect(meterAnalysers.dataR);
-        meterAnalysers.dataclickR = meterAnalysers.dataR;
+        meterAnalysers.dataL = mkAna();
+        meterAnalysers.dataR = mkAna();
         meterAnalysers.metroL = mkAna(); clickGainL.connect(meterAnalysers.metroL);
         meterAnalysers.metroR = mkAna(); clickGainR.connect(meterAnalysers.metroR);
         meterAnalysers.percL = mkAna(); percGainNodeL.connect(meterAnalysers.percL);
         meterAnalysers.percR = mkAna(); percGainNodeR.connect(meterAnalysers.percR);
         meterAnalysers.sfxL = mkAna(); sfxGainNodeL.connect(meterAnalysers.sfxL);
         meterAnalysers.sfxR = mkAna(); sfxGainNodeR.connect(meterAnalysers.sfxR);
-        startMeterLoop();
+        rewireDataBusAudioGraph();
+        scApplyAllBusEq();
+        try { restoreScBusEq(state.scMixerEq); } catch (_) {}
+        try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
+        scApplyRevAll();
         noiseBuffer = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
         const data = noiseBuffer.getChannelData(0);
         for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -3598,60 +3606,36 @@
     }
 
 
-    const METER_SCRATCH = new Float32Array(4096);
-    function readPeakDb(analyser) {
-      const buf = METER_SCRATCH;
-      analyser.getFloatTimeDomainData(buf);
-      const n = analyser.fftSize;
-      let peak = 0;
-      for (let i = 0; i < n; i++) { const a = Math.abs(buf[i]); if (a > peak) peak = a; }
-      if (peak < 1e-6) return -60;
-      return 20 * Math.log10(peak);
-    }
+    function isClickOnLeft() { return state.clickChannel === 'L'; }
+    function getDataMusicNode() { return isClickOnLeft() ? dataGainNodeR : dataGainNodeL; }
+    function getDataClickNode() { return isClickOnLeft() ? dataGainNodeL : dataGainNodeR; }
+    function getDataMusicStateKey() { return isClickOnLeft() ? 'dataGainR' : 'dataGainL'; }
+    function getDataClickStateKey() { return isClickOnLeft() ? 'dataGainL' : 'dataGainR'; }
+    function getDataMusicAnalyser() { return meterAnalysers ? (isClickOnLeft() ? meterAnalysers.dataR : meterAnalysers.dataL) : null; }
+    function getDataClickAnalyser() { return meterAnalysers ? (isClickOnLeft() ? meterAnalysers.dataL : meterAnalysers.dataR) : null; }
 
-    function renderMeter(elementId, db) {
-      const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
-      const fill = document.getElementById(elementId + 'Fill');
-      const readout = document.getElementById(elementId + 'Readout');
-      if (fill) fill.style.width = pct + '%';
-      if (readout) {
-        if (db > -0.5) { readout.textContent = '0 dBFS ⚠️'; readout.style.color = '#eb5757'; }
-        else if (db <= -59.5) { readout.textContent = '-∞ dBFS'; readout.style.color = ''; }
-        else { readout.textContent = db.toFixed(1) + ' dBFS'; readout.style.color = db > -6 ? '#eb5757' : (db > -18 ? '#f2c94c' : ''); }
+    function rewireDataBusAudioGraph() {
+      if (!audioCtx || !dataGainNodeL || !dataGainNodeR || !limiterL || !limiterR) return;
+      try { dataGainNodeL.disconnect(); } catch (_) {}
+      try { dataGainNodeR.disconnect(); } catch (_) {}
+      if (isClickOnLeft()) {
+        scEqCreateBus('data',      null,           dataGainNodeR, limiterL, limiterR);
+        scEqCreateBus('dataclick', dataGainNodeL,  null,          limiterL, limiterR);
+      } else {
+        scEqCreateBus('data',      dataGainNodeL,  null,          limiterL, limiterR);
+        scEqCreateBus('dataclick', null,           dataGainNodeR, limiterL, limiterR);
       }
-    }
-
-    function meterPeakFollow(key, db) {
-      const st = meterStates[key] || (meterStates[key] = { peak: -60 });
-      if (db > st.peak) st.peak = db;
-      else st.peak += (db - st.peak) * 0.18;
-      return st.peak;
-    }
-
-    function startMeterLoop() {
-      if (meterRafId !== null) return;
-      const tick = () => {
-        meterRafId = requestAnimationFrame(tick);
-        if (!audioCtx || !meterAnalysers) return;
-        const pairs = [
-          ['dataL', 'meterDataL'], ['dataR', 'meterDataR'],
-          ['metroL', 'meterMetroL'], ['metroR', 'meterMetroR'],
-          ['percL', 'meterPercL'], ['percR', 'meterPercR']
-        ];
-        for (const [key, el] of pairs) {
-          const ana = meterAnalysers[key];
-          if (!ana) continue;
-          renderMeter(el, meterPeakFollow(key, readPeakDb(ana)));
-        }
-        if (meterAnalysers.sfxL || meterAnalysers.sfxR) {
-          const db = Math.max(
-            meterAnalysers.sfxL ? readPeakDb(meterAnalysers.sfxL) : -60,
-            meterAnalysers.sfxR ? readPeakDb(meterAnalysers.sfxR) : -60
-          );
-          renderMeter('meterSfx', meterPeakFollow('sfx', db));
-        }
-      };
-      meterRafId = requestAnimationFrame(tick);
+      scApplyBusEq('data');
+      scApplyBusEq('dataclick');
+      // Reverb Send for DATA must ONLY tap the Music channel — never leak embedded Click into Reverb.
+      const musicNode = getDataMusicNode();
+      if (musicNode && scRevBusIn.data) {
+        try { musicNode.connect(scRevBusIn.data); } catch (_) {}
+      }
+      if (meterAnalysers) {
+        if (meterAnalysers.dataL) { try { dataGainNodeL.connect(meterAnalysers.dataL); } catch (_) {} }
+        if (meterAnalysers.dataR) { try { dataGainNodeR.connect(meterAnalysers.dataR); } catch (_) {} }
+      }
     }
 
     function getPitchRatioFromSemitones(st) { return Math.pow(2, st / 12); }
@@ -3777,6 +3761,7 @@
       state.dataGainR = gain;
       try { applyDataGains(); } catch (_) {}
       try { if (typeof syncAllMixerSlidersUI === 'function') syncAllMixerSlidersUI(); } catch (_) {}
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, true); } catch (_) {}
       try { autoSaveLoadedSongMeta(); } catch (_) {}
       const db = 20 * Math.log10(rms);
       notify(`Auto Normalize ✓ RMS ${Number.isFinite(db) ? db.toFixed(1) : '-'}dBFS → Data = ${gain.toFixed(2)} (เป้า -16 LUFS)`, 5000);
@@ -3931,6 +3916,12 @@
           stopSfxPadVoices(padIdx, 0.025);
           return;
         }
+      }
+
+      if (!pad.buffer && pad.bundledUrl) {
+        await initAudioGraph();
+        await ensureAudioRunning();
+        await ensureSfxPadBuffer(pad);
       }
 
       if (!pad.buffer && !pad.synth) {
@@ -4154,22 +4145,89 @@
       applyPercGains();
     }
 
-    async function fetchAndDecodeWav(url, cacheMap) {
-      if (cacheMap.has(url)) return cacheMap.get(url);
+    const decodedWavCache = new Map();
+    const decodedWavInflight = new Map();
+    const sfxPadLoadPromises = new Map();
+    let backgroundWarmRunning = false;
+    let backgroundWarmDone = false;
+
+    async function fetchAndDecodeWav(url) {
+      if (!url || !audioCtx) return null;
+      if (decodedWavCache.has(url)) return decodedWavCache.get(url);
+      if (decodedWavInflight.has(url)) return decodedWavInflight.get(url);
+      const maxAttempts = navigator.onLine ? 2 : 1;
       const p = (async () => {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const resp = await fetch(url);
-            if (!resp.ok) return null;
-            const raw = await resp.arrayBuffer();
-            return await decodeAudio(audioCtx, raw);
-          } catch (_) {
-            if (attempt === 0) await new Promise((r) => setTimeout(r, 120));
+        try {
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+              const resp = await fetch(url);
+              if (!resp.ok) return null;
+              const raw = await resp.arrayBuffer();
+              const buf = await decodeAudio(audioCtx, raw);
+              if (buf) decodedWavCache.set(url, buf);
+              return buf || null;
+            } catch (_) {
+              if (attempt === 0 && navigator.onLine) await new Promise((r) => setTimeout(r, 120));
+            }
           }
+          return null;
+        } finally {
+          decodedWavInflight.delete(url);
         }
-        return null;
       })();
-      cacheMap.set(url, p);
+      decodedWavInflight.set(url, p);
+      return p;
+    }
+
+    async function ensureActiveMetroKitLoaded(kitKey = state.metroSoundKit) {
+      if (!audioCtx) return;
+      const kit = bundledMetroKits[kitKey] || bundledMetroKits[11] || bundledMetroKits[1];
+      if (!kit || !kit.urls) return;
+      const jobs = ['accent', 'beat', 'sub']
+        .filter((slot) => !kit[slot] && kit.urls[slot])
+        .map(async (slot) => {
+          const buf = await fetchAndDecodeWav(kit.urls[slot]);
+          if (buf && !kit[slot]) kit[slot] = buf;
+        });
+      if (jobs.length) {
+        await Promise.all(jobs);
+        refreshMetroSlotUI();
+      }
+    }
+
+    async function ensureVoiceCountLoaded() {
+      if (!audioCtx) return;
+      let loadedAny = false;
+      const jobs = voiceCountSlots.map(async (slot, idx) => {
+        if (!slot || slot.buffer || !slot.bundledUrl || slot.cleared) return;
+        const buf = await fetchAndDecodeWav(slot.bundledUrl);
+        if (buf && !slot.buffer) {
+          slot.buffer = buf;
+          slot.name = `Count ${idx + 1}.wav`;
+          loadedAny = true;
+        }
+      });
+      await Promise.all(jobs);
+      if (loadedAny) refreshVoiceCountUI();
+    }
+
+    function ensureSfxPadBuffer(pad) {
+      if (!audioCtx || !pad || !pad.bundledUrl || pad.buffer) return Promise.resolve(pad?.buffer || null);
+      if (sfxPadLoadPromises.has(pad.bundledUrl)) return sfxPadLoadPromises.get(pad.bundledUrl);
+      const p = (async () => {
+        try {
+          const buf = await fetchAndDecodeWav(pad.bundledUrl);
+          if (buf) {
+            pad.bundledBuffer = buf;
+            if (!pad.buffer) pad.buffer = buf;
+            renderSfxPads();
+          }
+          return buf || null;
+        } finally {
+          sfxPadLoadPromises.delete(pad.bundledUrl);
+        }
+      })();
+      sfxPadLoadPromises.set(pad.bundledUrl, p);
       return p;
     }
 
@@ -4185,78 +4243,60 @@
       if (inflight) return inflight;
       const p = Promise.all(missing.map(async (lvl) => {
         try {
-          const resp = await fetch(inst.urls[lvl]);
-          if (!resp.ok) return;
-          const raw = await resp.arrayBuffer();
-          const buf = await decodeAudio(audioCtx, raw);
+          const buf = await fetchAndDecodeWav(inst.urls[lvl]);
           if (buf && !inst.buffers[lvl]) inst.buffers[lvl] = buf;
         } catch (_) {}
       })).finally(() => percBufferLoadPromises.delete(inst.id));
       percBufferLoadPromises.set(inst.id, p);
       return p;
     }
-    async function ensurePatternBuffersLoaded() {
+    async function ensurePatternBuffersLoaded(presetObj = null) {
       if (!audioCtx) return;
       await Promise.all(percussionInstruments
-        .filter((inst) => Array.isArray(inst.steps) && inst.steps.some((v) => v > 0))
+        .filter((inst) => {
+          const steps = presetObj ? presetObj[inst.id] : inst.steps;
+          return Array.isArray(steps) && steps.some((v) => v > 0);
+        })
         .map((inst) => ensureInstrumentBuffers(inst)));
     }
 
-    function ensureBundledSamplesLoaded() {
-      if (bundledSamplesPromise) return bundledSamplesPromise;
+    async function warmRemainingBundledAudioInBackground() {
+      if (backgroundWarmRunning || backgroundWarmDone || !audioCtx) return;
+      backgroundWarmRunning = true;
       const badge = document.getElementById('bundledAudioBadge');
-      bundledSamplesPromise = (async () => {
-        const cacheMap = new Map();
+      try {
         const jobs = [];
 
-        // 1. 4 Metronome Kits (12 WAVs)
         Object.keys(bundledMetroKits).forEach((kitKey) => {
           const kit = bundledMetroKits[kitKey];
           ['accent', 'beat', 'sub'].forEach((slot) => {
-            jobs.push(async () => {
-              const buf = await fetchAndDecodeWav(kit.urls[slot], cacheMap);
-              if (buf) kit[slot] = buf;
-            });
+            if (!kit[slot] && kit.urls[slot]) {
+              jobs.push(async () => {
+                const buf = await fetchAndDecodeWav(kit.urls[slot]);
+                if (buf && !kit[slot]) { kit[slot] = buf; return true; }
+                return Boolean(kit[slot]);
+              });
+            }
           });
         });
 
-        // 2. Voice Count 1-4 (4 WAVs)
-        voiceCountSlots.forEach((slot, idx) => {
-          if (!slot.buffer && slot.bundledUrl && !slot.cleared) {
-            jobs.push(async () => {
-              const buf = await fetchAndDecodeWav(slot.bundledUrl, cacheMap);
-              if (buf && !slot.buffer) {
-                slot.buffer = buf;
-                slot.name = `Count ${idx + 1}.wav`;
-              }
-            });
-          }
-        });
-
-        // 3. Percussion instruments are loaded LAZILY via ensureInstrumentBuffers() only when a
-        //    pad/step is auditioned or a pattern is played — never eagerly (that would download
-        //    the whole ~80MB sample library up-front and stall the iPad).
-
-        // 4. 8 Live Stage SFX Pads (8 WAVs)
         sfxPads.forEach((pad) => {
-          if (pad.bundledUrl) {
-            jobs.push(async () => {
-              const buf = await fetchAndDecodeWav(pad.bundledUrl, cacheMap);
-              if (buf) {
-                pad.bundledBuffer = buf;
-                if (!pad.buffer) pad.buffer = buf;
-              }
-            });
+          if (pad.bundledUrl && !pad.buffer) {
+            jobs.push(async () => Boolean(await ensureSfxPadBuffer(pad)));
           }
         });
 
-        // Throttled worker pool (6 concurrent requests) to avoid overflowing server/browser connection limits
-        const CONCURRENCY = 6;
+        let allOk = true;
+        const CONCURRENCY = 3;
         let nextJob = 0;
         const workers = Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, async () => {
           while (nextJob < jobs.length) {
+            while (state.isRunning || state.isDataPlaying || state.percPlaying) {
+              await new Promise((r) => setTimeout(r, 800));
+            }
             const idx = nextJob++;
-            await jobs[idx]();
+            const ok = await jobs[idx]();
+            if (!ok) allOk = false;
           }
         });
         await Promise.all(workers);
@@ -4264,19 +4304,29 @@
         refreshMetroSlotUI();
         refreshVoiceCountUI();
         renderSfxPads();
-        const results = await Promise.all([...cacheMap.values()]);
-        const totalWavs = results.length;
-        const okWavs = results.filter(Boolean).length;
+        if (allOk) backgroundWarmDone = true;
         if (badge) {
-          if (okWavs === totalWavs) {
-            badge.style.color = '#4ade80';
-            badge.textContent = `${okWavs} STUDIO WAVS READY ✓`;
-          } else {
-            badge.style.color = '#fbbf24';
-            badge.textContent = `${okWavs}/${totalWavs} WAVS LOADED — ${totalWavs - okWavs} MISSING`;
-          }
+          const readyCount = decodedWavCache.size;
+          badge.style.color = allOk ? '#4ade80' : '#fbbf24';
+          badge.textContent = allOk
+            ? `${readyCount} STUDIO WAVS READY ✓`
+            : `${readyCount} WAVS READY (OFFLINE/PARTIAL)`;
         }
-        if (okWavs < totalWavs) bundledSamplesPromise = null; // allow a retry on the next init
+      } finally {
+        backgroundWarmRunning = false;
+      }
+    }
+
+    function ensureBundledSamplesLoaded() {
+      if (bundledSamplesPromise) return bundledSamplesPromise;
+      bundledSamplesPromise = (async () => {
+        // Load ONLY active metronome kit + voice count immediately (~450 KB) for instant START.
+        await Promise.all([
+          ensureActiveMetroKitLoaded(state.metroSoundKit),
+          ensureVoiceCountLoaded()
+        ]);
+        // Warm remaining metro kits + 29 MB SFX/Voice WAVs silently in background.
+        warmRemainingBundledAudioInBackground().catch(() => {});
       })();
       return bundledSamplesPromise;
     }
@@ -5071,6 +5121,7 @@
       if (pitchSel) pitchSel.value = String(state.pitchSemitones);
       populateDataSpeedDropdown();
       syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, true); } catch (_) {}
       updateRClickSyncBadge();
       document.getElementById('dataFileName').textContent = `${state.currentSongTitle} (${state.songBpm} BPM)`;
       document.getElementById('dataDurationLabel').textContent = `${preloaded.buffer.duration.toFixed(1)}s`;
@@ -5347,25 +5398,26 @@
       let delayR = null;
 
       if (pitchWorkletReady) {
+        const musicCh = isClickOnLeft() ? 1 : 0;
+        const clickCh = isClickOnLeft() ? 0 : 1;
+        const musicNode = getDataMusicNode();
+        const clickNode = getDataClickNode();
         pitchL = new AudioWorkletNode(audioCtx, 'dual-grain-pitch-shifter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
         pitchL.parameters.get('pitchRatio').setValueAtTime(pitchRatio, scheduledTime);
-        splitter.connect(pitchL, 0);
-        pitchL.connect(dataGainNodeL);
-        if (state.dataBuffer.numberOfChannels === 1) {
-          // Mono track: send same pitch-shifted audio to both L & R
-          pitchL.connect(dataGainNodeR);
-        } else {
-          // Stereo Backing Track (L = Music, R = Click Track): keep R click sharp, but delay-compensate
-          // so it stays phase-aligned with the pitch-shifted music (granular shifter adds ~25ms)
-          delayR = audioCtx.createDelay(0.2);
-          delayR.delayTime.setValueAtTime(getWorkletLatencySec(pitchRatio), scheduledTime);
-          splitter.connect(delayR, 1);
-          delayR.connect(dataGainNodeR);
-        }
+        splitter.connect(pitchL, musicCh);
+        pitchL.connect(musicNode);
+        // Stereo Backing Track (Music + Click): keep Click sharp, but delay-compensate
+        // so it stays phase-aligned with the pitch-shifted music (granular shifter adds ~25ms)
+        delayR = audioCtx.createDelay(0.2);
+        delayR.delayTime.setValueAtTime(getWorkletLatencySec(pitchRatio), scheduledTime);
+        splitter.connect(delayR, clickCh);
+        delayR.connect(clickNode);
         state.dataPitchNodeL = pitchL; state.dataPitchNodeR = null; state.dataDelayR = delayR;
       } else {
-        splitter.connect(dataGainNodeL, 0);
-        splitter.connect(dataGainNodeR, state.dataBuffer.numberOfChannels === 1 ? 0 : 1);
+        const musicCh = isClickOnLeft() ? 1 : 0;
+        const clickCh = isClickOnLeft() ? 0 : 1;
+        splitter.connect(getDataMusicNode(), musicCh);
+        splitter.connect(getDataClickNode(), clickCh);
       }
 
       src.onended = () => {
@@ -6792,10 +6844,11 @@
     async function startMasterClockImpl() {
       await initAudioGraph();
       await ensureAudioRunning();
-      // Ensure the (small) metronome/sfx WAVs are decoded before Beat 1; percussion layers load
-      // on demand for only the instruments used, so pressing PLAY starts instantly.
-      await ensureBundledSamplesLoaded();
+      // Ensure ONLY the active metronome kit (~150 KB) + active percussion pattern are decoded
+      // before Beat 1 so pressing PLAY starts immediately (never blocked by 29 MB of SFX WAVs).
+      await ensureActiveMetroKitLoaded();
       if (state.percPlaying) await ensurePatternBuffersLoaded();
+      ensureBundledSamplesLoaded().catch(() => {});
       await requestScreenWakeLock();
       state.ritardAutoStopScheduled = false;
       clearTimeout(state.ritardAutoStopTimer);
@@ -7510,6 +7563,7 @@
       syncAllMixerSlidersUI();
       persistConsolePreferences();
       autoSaveLoadedSongMeta();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, true); } catch (_) {}
     });
 
     let percGrooveSaveTimer = null;
@@ -7582,7 +7636,7 @@
       btn.addEventListener('click', async () => {
         await initAudioGraph();
         await ensureAudioRunning();
-        await ensureBundledSamplesLoaded();
+        await ensureActiveMetroKitLoaded();
         const slot = btn.dataset.slotTest;
         const vol = slot === 'accent' ? (state.metroAccentVol ?? 1.0) : (slot === 'beat' ? (state.metroBeatVol ?? 1.0) : (state.metroSubVol ?? 1.0));
         triggerMetroSlotType(slot, audioCtx.currentTime, vol);
@@ -8153,10 +8207,6 @@
     const livePadSlots = Array(16).fill(null);
     let livePadSelectedIdx = -1;
     if (!state.livePadMode) state.livePadMode = false;
-
-    function livePadCatOf(id) {
-      return PERC_CAT && PERC_CAT[id] === 'thai' ? 'thai' : 'int';
-    }
     function livePadSoundChip(inst) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -8686,6 +8736,7 @@
       updateDataProgressMeter();
       applyDataGains();
       syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, true); } catch (_) {}
 
       if (autoArmNextBar) {
         if (!state.isRunning) await startMasterClock();
@@ -9235,7 +9286,7 @@
       const sel = document.getElementById('setupMpcPadSelect');
       if (!sel) return;
       const curIdx = Math.max(0, Math.min(sfxPads.length - 1, state.sfxSelectedPad || 0));
-      sel.innerHTML = sfxPads.map((p, i) => `<option value="${i}">${p.code} · ${p.name}</option>`).join('');
+      sel.innerHTML = sfxPads.map((p, i) => `<option value="${i}">${escapeUpdateHtml(p.code)} · ${escapeUpdateHtml(p.name)}</option>`).join('');
       sel.value = String(curIdx);
     }
 
@@ -10194,19 +10245,6 @@
     // Touch/Mouse drag directly on Pad Waveform Canvas to adjust IN / OUT handles
     const padEdWaveCanvas = document.getElementById('padEdWaveCanvas');
     const applyPadWavePointer = (clientX) => {
-      if (mpcPadEditorIdx < 0 || !padEdWaveDragMode) return;
-      const pad = sfxPads[mpcPadEditorIdx];
-      if (!pad || !pad.buffer) return;
-      const rect = padEdWaveCanvas.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      const sec = ratio * pad.buffer.duration;
-      if (padEdWaveDragMode === 'start') {
-        updatePadTrimValues(sec, pad.trimEnd || pad.buffer.duration, false);
-      } else {
-        updatePadTrimValues(pad.trimStart || 0, sec, false);
-      }
-    };
-    padEdWaveCanvas.addEventListener('pointerdown', (e) => {
       if (mpcPadEditorIdx < 0) return;
       const pad = sfxPads[mpcPadEditorIdx];
       if (!pad || !pad.buffer) return;
@@ -10396,20 +10434,6 @@
       transitionStatusEl.textContent = `RESET PRESET (${key.toUpperCase()})`;
     });
 
-    async function renamePresetButton(btn) {
-      const key = btn.dataset.preset;
-      if (!key || key === 'clear') return;
-      const currentName = btn.textContent.trim();
-      const nextName = await askText('Rename Rhythm / ตั้งชื่อจังหวะ (รองรับภาษาไทย):', currentName);
-      if (nextName && nextName.trim()) {
-        const clean = nextName.trim().slice(0, 24);
-        btn.textContent = clean;
-        customPresetLabels[key] = clean;
-        await saveSettingToDB('perc_preset_labels_v1', customPresetLabels);
-        transitionStatusEl.textContent = `RENAMED → ${clean}`;
-      }
-    }
-
     function loadPercPresetPattern(key) {
       const p = groovePresets[key];
       if (!p) return false;
@@ -10420,6 +10444,7 @@
       const targetGains = (key !== 'clear' && presetMixerGains[key]) ? presetMixerGains[key] : factoryPercGains;
       percussionInstruments.forEach((inst) => {
         if (p[inst.id]) inst.steps = [...p[inst.id]];
+        else inst.steps = Array(MAX_SEQ_STEPS).fill(0);
         if (key !== 'clear' && typeof targetGains[inst.id] === 'number') {
           inst.gain = targetGains[inst.id];
         }
@@ -10479,22 +10504,26 @@
         }
         await initAudioGraph();
         await ensureAudioRunning();
-        await ensureBundledSamplesLoaded();
-        await ensurePatternBuffersLoaded();
         await requestScreenWakeLock();
 
         // 3) If master clock is NOT running yet -> load & start cleanly from Beat 1 right away
         if (!state.isRunning) {
           state.pendingPercPresetKey = null;
           if (!loadPercPresetPattern(key)) return;
+          await Promise.all([
+            ensureActiveMetroKitLoaded(),
+            ensurePatternBuffersLoaded(groovePresets[key])
+          ]);
           state.percStartBarNumber = 1;
           setPercPlaying(true);
           await startMasterClock();
           return;
         }
 
-        // 4) Master clock IS running -> ALWAYS queue to start or switch cleanly on Beat 1 of the next bar!
+        // 4) Master clock IS running -> preload the new pattern's WAV buffers immediately so it
+        //    plays cleanly on Beat 1 of the next bar!
         state.pendingPercPresetKey = key;
+        ensurePatternBuffersLoaded(groovePresets[key]).catch(() => {});
         updatePercPlayButtonUI();
         const padLabel = (btn.textContent || key).trim();
         transitionStatusEl.textContent = state.percPlaying
@@ -10553,8 +10582,8 @@
       }
       await initAudioGraph();
       await ensureAudioRunning();
-      await ensureBundledSamplesLoaded();
       await ensurePatternBuffersLoaded();
+      ensureActiveMetroKitLoaded().catch(() => {});
       if (!state.isRunning || state.isDataPlaying) return;
       // Join on the exact next unscheduled main beat of the running metronome (never clamp/shift phase!)
       const g = getActivePercGrid();
@@ -10595,6 +10624,7 @@
       document.getElementById('percGainLVal').textContent = `${Math.round(state.percGainL * 100)}%`;
       applyPercGains();
       syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       persistConsolePreferences();
     });
 
@@ -10603,6 +10633,7 @@
       document.getElementById('percGainRVal').textContent = `${Math.round(state.percGainR * 100)}%`;
       applyPercGains();
       syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       persistConsolePreferences();
     });
 
@@ -11041,11 +11072,15 @@
 
     document.getElementById('dataGainLSlider').addEventListener('input', (e) => {
       state.dataGainL = Number(e.target.value);
-      applyDataGains(); syncAllMixerSlidersUI(); persistConsolePreferences(); autoSaveLoadedSongMeta();
+      applyDataGains(); syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
+      persistConsolePreferences(); autoSaveLoadedSongMeta();
     });
     document.getElementById('dataGainRSlider').addEventListener('input', (e) => {
       state.dataGainR = Number(e.target.value);
-      applyDataGains(); syncAllMixerSlidersUI(); persistConsolePreferences(); autoSaveLoadedSongMeta();
+      applyDataGains(); syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
+      persistConsolePreferences(); autoSaveLoadedSongMeta();
     });
     document.getElementById('saveSongSettingsBtn').addEventListener('click', () => {
       saveSongSettingsNow();
@@ -11977,7 +12012,7 @@
         persistConsolePreferences();
         await initAudioGraph();
         await ensureAudioRunning();
-        await ensureBundledSamplesLoaded();
+        await ensureActiveMetroKitLoaded(state.metroSoundKit);
         if (!state.isRunning) {
           triggerMetroSlotType('accent', audioCtx.currentTime, state.metroAccentVol ?? 1.0);
         }
@@ -12038,16 +12073,16 @@
     }
 
 
-    // StageRhythm-style vertical-fader MIXER (look & function)
-    const scGain = { data: state.dataGainL || 0, dataclick: state.dataGainR || 0, metro: Math.max(state.gainL || 0, state.gainR || 0), perc: Math.max(state.percGainL || 0, state.percGainR || 0), sfx: state.sfxGain };
+    // StageRhythm-style vertical-fader MIXER shared state
+    const scGain = {
+      data: state[getDataMusicStateKey()] || 0,
+      dataclick: state[getDataClickStateKey()] || 0,
+      metro: Math.max(state.gainL || 0, state.gainR || 0),
+      perc: Math.max(state.percGainL || 0, state.percGainR || 0),
+      sfx: state.sfxGain
+    };
     const scMute = {};
     let scSolo = null;
-    const scBuses = {
-      data:  { fader: 'scFaderData',  db: 'scDbData',  set: (v) => { state.dataGainL = v; state.dataGainR = v; applyDataGains(); } },
-      metro: { fader: 'scFaderMetro', db: 'scDbMetro', set: (v) => { state.gainL = v; state.gainR = v; applyClickGains(); } },
-      perc:  { fader: 'scFaderPerc',  db: 'scDbPerc',  set: (v) => { state.percGainL = v; state.percGainR = v; applyPercGains(); } },
-      sfx:   { fader: 'scFaderSfx',   db: 'scDbSfx',   set: (v) => { state.sfxGain = v; applySfxGains(); } }
-    };
     const scDb = (g) => (g <= 0.0001 ? '-∞ dB' : (20 * Math.log10(g)).toFixed(1) + ' dB');
     function scSetMeter(id, val) {
       const stripEl = document.querySelector('.fader-strip[data-bus="' + id + '"]');
@@ -12056,82 +12091,6 @@
       const peak = stripEl && stripEl.querySelector('.ch-v-meter-peak');
       if (peak) peak.style.opacity = val > 0.005 ? '0.9' : '0';
     }
-    function scApply(id) {
-      const cfg = scBuses[id];
-      const audible = !scMute[id] && (scSolo == null || scSolo === id);
-      const val = audible ? scGain[id] : 0;
-      cfg.set(val);
-      const f = document.getElementById(cfg.fader); const db = document.getElementById(cfg.db);
-      if (f) f.value = String(audible ? scGain[id] : 0);
-      if (db) db.textContent = scDb(val);
-      scSetMeter(id, val);
-      syncAllMixerSlidersUI();
-    }
-    for (const id of Object.keys(scBuses)) {
-      const cfg = scBuses[id];
-      const f = document.getElementById(cfg.fader);
-      if (f) f.value = String(scGain[id]);
-      f?.addEventListener('input', (e) => {
-        scGain[id] = Number(e.target.value);
-        scApply(id);
-        persistConsolePreferences();
-        if (typeof autoSaveLoadedSongMeta === 'function') autoSaveLoadedSongMeta();
-      });
-    }
-    document.querySelectorAll('.sc-mute').forEach((b) => b.addEventListener('click', () => {
-      const id = b.dataset.msBus; scMute[id] = !scMute[id];
-      b.setAttribute('aria-pressed', String(scMute[id]));
-      scApply(id); persistConsolePreferences();
-    }));
-    document.querySelectorAll('.sc-solo').forEach((b) => b.addEventListener('click', () => {
-      const id = b.dataset.msBus;
-      scSolo = (scSolo === id) ? null : id;
-      document.querySelectorAll('.sc-solo').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.msBus === scSolo)));
-      Object.keys(scBuses).forEach((k) => scApply(k));
-      persistConsolePreferences();
-    }));
-    Object.keys(scBuses).forEach((id) => {
-      const db = document.getElementById(scBuses[id].db); if (db) db.textContent = scDb(scGain[id]);
-      scSetMeter(id, scGain[id]);
-    });
-    // Per-bus EQ (StageRhythm-style) — UI wiring
-    function scEqLoadUI() {
-      const s = scBusEq[scEqTarget];
-      const on = document.getElementById('scEqOn');
-      if (on) { const active = Boolean(s && s.on); on.setAttribute('aria-pressed', String(active)); on.textContent = active ? 'EQ: ON' : 'EQ: OFF'; }
-      if (!s) return;
-      s.bands.forEach((b, i) => {
-        const el = document.getElementById('scEq' + i); const val = document.getElementById('scEq' + i + 'Val'); const f = document.getElementById('scEq' + i + 'F');
-        if (el) el.value = String(b.gain);
-        if (val) val.textContent = b.gain.toFixed(1) + ' dB';
-        if (f) f.textContent = String(b.freq);
-      });
-    }
-    document.getElementById('scEqBus')?.addEventListener('change', (e) => { scEqTarget = e.target.value; scEqLoadUI(); });
-    for (let i = 0; i < 4; i++) {
-      document.getElementById('scEq' + i)?.addEventListener('input', (e) => {
-        const s = scBusEq[scEqTarget]; if (!s) return;
-        const v = Number(e.target.value); s.bands[i].gain = v; s.on = true;
-        const val = document.getElementById('scEq' + i + 'Val'); if (val) val.textContent = v.toFixed(1) + ' dB';
-        scApplyBusEq(scEqTarget);
-      });
-    }
-    document.getElementById('scEqOn')?.addEventListener('click', () => { const s = scBusEq[scEqTarget]; if (!s) return; s.on = !s.on; scApplyBusEq(scEqTarget); scEqLoadUI(); });
-    document.getElementById('scEqFlat')?.addEventListener('click', () => { const s = scBusEq[scEqTarget]; if (!s) return; s.bands.forEach((b) => { b.gain = 0; }); s.on = false; scApplyBusEq(scEqTarget); scEqLoadUI(); });
-    scEqLoadUI();
-
-    // FX: REVERB per bus (StageRhythm-style) — UI wiring
-    const scRevMap = [['scRevPerc', 'scRevPercVal', 'perc'], ['scRevData', 'scRevDataVal', 'data'], ['scRevMetro', 'scRevMetroVal', 'metro'], ['scRevSfx', 'scRevSfxVal', 'sfx']];
-    function scRevLoadUI() {
-      scEnsureRevState();
-      const on = document.getElementById('scRevOnBtn'); if (on) { const a = !!state.revOn; on.setAttribute('aria-pressed', String(a)); on.textContent = a ? 'REVERB: ON' : 'REVERB: OFF'; }
-      scRevMap.forEach(([id, valId, key]) => { const el = document.getElementById(id); if (el) el.value = String(state.busRev[key] || 0); const v = document.getElementById(valId); if (v) v.textContent = Math.round((state.busRev[key] || 0) * 100) + '%'; });
-      const amt = document.getElementById('scRevAmt'); if (amt) amt.value = String(state.revAmount || 0); const av = document.getElementById('scRevAmtVal'); if (av) av.textContent = Math.round((state.revAmount || 0) * 100) + '%';
-    }
-    scRevMap.forEach(([id, valId, key]) => { document.getElementById(id)?.addEventListener('input', (e) => { state.busRev[key] = Number(e.target.value); scApplyRevAll(); scRevLoadUI(); persistConsolePreferences(); }); });
-    document.getElementById('scRevAmt')?.addEventListener('input', (e) => { state.revAmount = Number(e.target.value); scApplyRevAll(); scRevLoadUI(); persistConsolePreferences(); });
-    document.getElementById('scRevOnBtn')?.addEventListener('click', () => { state.revOn = !state.revOn; scApplyRevAll(); scRevLoadUI(); persistConsolePreferences(); });
-    scRevLoadUI();
 
 
     function applyClickChannelSetting(ch, resetFaders = false) {
@@ -12181,6 +12140,11 @@
       if (state.dataBuffer) {
         state.detectedClickSync = analyzeRightChannelClicks(state.dataBuffer);
       }
+      if (audioCtx && dataGainNodeL && dataGainNodeR) {
+        rewireDataBusAudioGraph();
+      }
+      try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       updateRClickSyncBadge();
     }
 
@@ -12196,11 +12160,13 @@
     document.getElementById('gainLSlider').addEventListener('input', (e) => {
       state.gainL = Number(e.target.value);
       applyClickGains(); syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       persistConsolePreferences();
     });
     document.getElementById('gainRSlider').addEventListener('input', (e) => {
       state.gainR = Number(e.target.value);
       applyClickGains(); syncAllMixerSlidersUI();
+      try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, false); } catch (_) {}
       persistConsolePreferences();
     });
 
@@ -12580,7 +12546,11 @@
 
       syncAllMixerSlidersUI();
       syncMetroAndPercLayerSliders();
-      try { syncLimiterUI(); } catch (_) {} // guard: syncLimiterUI lives in the mixer-init scope, not here
+      try {
+        if (typeof window.__scSyncLevelsFromState === 'function') {
+          window.__scSyncLevelsFromState(prefs && prefs.scLevels ? prefs.scLevels : null, true);
+        }
+      } catch (_) {}
 
       syncPercGrooveControlsUI();
       stepLen8Btn.classList.toggle('btn-on', false);
@@ -12712,7 +12682,75 @@
       initGoogleDriveLibrary();
       // Auto-clean byte-identical duplicate cached songs once the whole script has initialised.
       setTimeout(() => { dedupeDuplicateSongs().catch(() => {}); }, 1500);
+      // Silently cache bundled WAVs into persistent stage-console-audio-v1 so offline stage use
+      // works 100% and survives future code updates without re-downloading 80 MB.
+      setTimeout(() => { scheduleOfflineAudioPrecache().catch(() => {}); }, 3000);
     })();
+
+    let offlineAudioPrecacheRunning = false;
+    let offlineAudioPrecacheDone = false;
+    async function scheduleOfflineAudioPrecache() {
+      if (offlineAudioPrecacheRunning || offlineAudioPrecacheDone) return;
+      if (typeof caches === 'undefined' || !navigator.onLine) return;
+      offlineAudioPrecacheRunning = true;
+      try {
+        const audioCache = await caches.open('stage-console-audio-v1');
+        const seen = new Set();
+        const urls = [];
+        const addUrl = (u) => {
+          if (!u || seen.has(u)) return;
+          seen.add(u);
+          urls.push(u);
+        };
+
+        const activeKit = bundledMetroKits[state.metroSoundKit] || bundledMetroKits[11] || bundledMetroKits[1];
+        if (activeKit && activeKit.urls) {
+          ['accent', 'beat', 'sub'].forEach((s) => addUrl(activeKit.urls[s]));
+        }
+        voiceCountSlots.forEach((slot) => addUrl(slot.bundledUrl));
+        percussionInstruments.forEach((inst) => {
+          if (inst && inst.urls) Object.values(inst.urls).forEach(addUrl);
+        });
+        Object.values(bundledMetroKits).forEach((kit) => {
+          if (kit && kit.urls) ['accent', 'beat', 'sub'].forEach((s) => addUrl(kit.urls[s]));
+        });
+        sfxPads.forEach((pad) => addUrl(pad.bundledUrl));
+
+        for (const relUrl of urls) {
+          if (!navigator.onLine) return;
+          while (state.isRunning || state.isDataPlaying || state.percPlaying) {
+            await new Promise((r) => setTimeout(r, 1500));
+            if (!navigator.onLine) return;
+          }
+          const absUrl = new URL(relUrl, location.href).href;
+          const existing = await audioCache.match(absUrl, { ignoreSearch: true });
+          if (existing) continue;
+          try {
+            const resp = await fetch(absUrl);
+            if (resp && resp.ok && resp.type === 'basic') {
+              await audioCache.put(absUrl, resp);
+            }
+          } catch (_) {}
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        offlineAudioPrecacheDone = true;
+      } catch (_) {
+      } finally {
+        offlineAudioPrecacheRunning = false;
+      }
+    }
+    window.addEventListener('online', () => {
+      if (!offlineAudioPrecacheDone) {
+        setTimeout(() => { scheduleOfflineAudioPrecache().catch(() => {}); }, 2500);
+      }
+      if (audioCtx && !backgroundWarmDone) {
+        setTimeout(() => {
+          ensureActiveMetroKitLoaded().catch(() => {});
+          ensureVoiceCountLoaded().catch(() => {});
+          warmRemainingBundledAudioInBackground().catch(() => {});
+        }, 2800);
+      }
+    });
 
     // ===== KEYBOARD-AWARE SEARCH LAYOUT (iPad on-screen keyboard) =====
     // Measures the height of the iPad software keyboard via window.visualViewport
@@ -13851,11 +13889,16 @@
     BUSES.forEach((id) => {
       const f = $('scCtlFader-' + id), db = $('scDb-' + id);
       if (_scRevSendMode) {
-        if (f) { f.min = '0'; f.max = '1'; f.step = '0.01'; f.value = String(state.busRev[id] || 0); }
-        if (db) db.textContent = Math.round((state.busRev[id] || 0) * 100) + '%';
+        if (id === 'dataclick') {
+          if (f) { f.min = '0'; f.max = '1'; f.step = '0.01'; f.value = '0'; f.disabled = true; }
+          if (db) db.textContent = 'OFF';
+        } else {
+          if (f) { f.disabled = false; f.min = '0'; f.max = '1'; f.step = '0.01'; f.value = String(state.busRev[id] || 0); }
+          if (db) db.textContent = Math.round((state.busRev[id] || 0) * 100) + '%';
+        }
       } else {
         const v = scGain[id] != null ? scGain[id] : 1;
-        if (f) { f.min = '0'; f.max = '1.5'; f.step = '0.01'; f.value = String(v); }
+        if (f) { f.disabled = false; f.min = '0'; f.max = '1.5'; f.step = '0.01'; f.value = String(v); }
         if (db) db.textContent = scDb(v);
       }
     });
@@ -13869,8 +13912,8 @@
     const lf = 1 - Math.max(0, pan);
     const rf = 1 - Math.max(0, -pan);
     const L = val * lf, R = val * rf;
-    if (id === 'data') { state.dataGainL = L; try { applyDataGains(); } catch (_) {} }
-    else if (id === 'dataclick') { state.dataGainR = R; try { applyDataGains(); } catch (_) {} }
+    if (id === 'data') { state[getDataMusicStateKey()] = val; try { applyDataGains(); } catch (_) {} }
+    else if (id === 'dataclick') { state[getDataClickStateKey()] = val; try { applyDataGains(); } catch (_) {} }
     else if (id === 'metro') {
       // Metronome click is mono, hard-routed to the click channel (L/R). The fader /
       // MUTE / SOLO only change LEVEL on that side — never pan it to the centre.
@@ -13884,13 +13927,18 @@
   }
   function applyStrip(id) {
     const audible = !scMute[id] && (scSolo == null || scSolo === id);
-    const val = audible ? scGain[id] : 0;
-    setBusLevel(id, val);
-    const f = $( 'scCtlFader-' + id );
-    if (f) f.value = String(audible ? scGain[id] : 0);
-    const db = $( 'scDb-' + id );
-    if (db) db.textContent = scDb(val);
-    try { scSetMeter(id, val); } catch (_) {}
+    const ownVal = Number.isFinite(scGain[id]) ? scGain[id] : 1;
+    const outVal = audible ? ownVal : 0;
+    setBusLevel(id, outVal);
+    if (!_scRevSendMode) {
+      const f = $('scCtlFader-' + id);
+      if (f) f.value = String(ownVal);
+      const db = $('scDb-' + id);
+      if (db) db.textContent = scDb(ownVal);
+    }
+    const strip = document.querySelector('.fader-strip[data-bus="' + id + '"]');
+    if (strip) strip.classList.toggle('is-silenced', !audible);
+    try { scSetMeter(id, outVal); } catch (_) {}
     try { syncAllMixerSlidersUI(); } catch (_) {}
   }
   BUSES.forEach((id) => {
@@ -13898,6 +13946,7 @@
     if (f) f.value = String(scGain[id] != null ? scGain[id] : 1);
     f?.addEventListener('input', () => {
       if (_scRevSendMode) {
+        if (id === 'dataclick') { f.value = '0'; return; }
         state.busRev[id] = Number(f.value);
         if (!state.revOn && state.busRev[id] > 0) scEnableRevReturn();
         try { scApplyRevAll(); } catch (_) {}
@@ -13959,8 +14008,8 @@
     _rtaTapped = [];
     try { if (masterOutGain) masterOutGain.disconnect(rtaAnalyserNode); } catch (_) {}
     const map = {
-      data: [dataGainNodeL, dataGainNodeR],
-      dataclick: [dataGainNodeR],
+      data: [getDataMusicNode()],
+      dataclick: [getDataClickNode()],
       metro: [clickGainL, clickGainR],
       perc: [percGainNodeL, percGainNodeR],
       sfx: [sfxGainNodeL, sfxGainNodeR]
@@ -14162,15 +14211,15 @@
     try { persistConsolePreferences(); } catch (_) {}
   });
   $('scEqFlatBtn')?.addEventListener('click', () => {
-    const resetOne = (s) => {
-      s.bands = BAND_DEFAULTS.map((d) => ({ type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true }));
-      s.on = false;
-      s.hpfEnabled = false; s.hpfFreq = 80; s.hpfSlope = 12;
-      s.lpfEnabled = false; s.lpfFreq = 18000; s.lpfSlope = 12;
-    };
-    BUSES.forEach((k) => { if (scBusEq[k]) resetOne(scBusEq[k]); });
-    BUSES.forEach((k) => { try { scApplyBusEq(k); } catch (_) {} });
+    const s = scBusEq[curBus];
+    if (!s) return;
+    s.bands = BAND_DEFAULTS.map((d) => ({ type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true }));
+    s.on = false;
+    s.hpfEnabled = false; s.hpfFreq = 80; s.hpfSlope = 12;
+    s.lpfEnabled = false; s.lpfFreq = 18000; s.lpfSlope = 12;
+    try { scApplyBusEq(curBus); } catch (_) {}
     loadEqUI(); syncEqLed();
+    try { scEqSyncSinglePanel(); } catch (_) {}
     try { persistConsolePreferences(); } catch (_) {}
   });
   $('btnScEqFlat')?.addEventListener('click', () => $('scEqFlatBtn') && $('scEqFlatBtn').click());
@@ -14728,7 +14777,6 @@
   bindScEqSinglePanel();
 
   // Interactive EQ canvas: tap/drag points (EQ bands, HPF, LPF) — wheel = Q, dblclick = reset
-  function scEqSelectActive(idx) { _eqActiveBand = idx; scEqSyncSinglePanel(); drawEqCurve(); }
   canvas.addEventListener('pointerdown', (ev) => {
     const { x, y } = eqCanvasCoords(ev);
     const hit = eqHitTestBand(x, y);
@@ -14819,14 +14867,24 @@
     } catch (_) { return 0; }
   }
   let rtaFreq = null;
+  const mixerViewEl = $('view-mixer');
   function tick() {
+    if (document.hidden || !mixerViewEl || !mixerViewEl.classList.contains('active')) {
+      requestAnimationFrame(tick);
+      return;
+    }
     try {
       ['perc','data','dataclick','metro','sfx'].forEach((id) => {
-        const al = meterAnalysers && meterAnalysers[id + 'L'];
-        const ar = meterAnalysers && meterAnalysers[id + 'R'];
         let peak = 0;
-        const vL = analyserLevel(al), vR = analyserLevel(ar);
-        peak = Math.max(vL, vR);
+        if (id === 'data') {
+          peak = analyserLevel(getDataMusicAnalyser());
+        } else if (id === 'dataclick') {
+          peak = analyserLevel(getDataClickAnalyser());
+        } else {
+          const al = meterAnalysers && meterAnalysers[id + 'L'];
+          const ar = meterAnalysers && meterAnalysers[id + 'R'];
+          peak = Math.max(analyserLevel(al), analyserLevel(ar));
+        }
         try { scSetMeter(id, peak * 1.5); } catch (_) {}
       });
       if (rtaAnalyserNode && !_rtaTapped.length) setRtaSource(_rtaTarget);
@@ -14886,22 +14944,45 @@
   const mixB = $('scFxReverbMix');
   if (mixB) { mixB.classList.toggle('is-on', revOnState); mixB.textContent = revOnState ? 'MIX: ON' : 'MIX: OFF'; }
   if (state.revAmount) { const rv = $('scRevReturn'); if (rv) rv.value = String(state.revAmount); const rr = $('scRevReturnVal'); if (rr) rr.textContent = pct(state.revAmount); }
+  window.__scGetLevels = function () {
+    return { data: scGain.data, dataclick: scGain.dataclick, metro: scGain.metro, perc: scGain.perc, sfx: scGain.sfx };
+  };
   window.__scSyncConsole = function () {
     BUSES.forEach(function (k) { ensureBusEq(k); try { scApplyBusEq(k); } catch (_) {} });
     syncBusTarget();
     syncEqLed();
+    if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); }
     setMaster();
   };
-  // Re-sync mixer fader levels from live state (prefs load AFTER the outer scGain
-  // snapshot, so that snapshot can be stale — e.g. metro fader showing 1.0 while the
-  // actual click gain is 0, which silently mutes the metronome). Applying the strips
-  // also pushes the corrected gains into clickGainL/R, percGainL/R and dataGainL/R.
-  try {
+  window.__scSyncLevelsFromState = function (savedPos = null, applyAudio = true) {
     scGain.metro = Math.max(0, Number(state.gainL) || 0, Number(state.gainR) || 0);
-    scGain.data  = Math.max(0, Number(state.dataGainL) || 0);
-    scGain.dataclick = Math.max(0, Number(state.dataGainR) || 0);
-    scGain.perc  = Math.max(0, Number(state.percGainL) || 0, Number(state.percGainR) || 0);
-    BUSES.forEach((id) => applyStrip(id));
-  } catch (_) {}
+    scGain.data = Math.max(0, Number(state[getDataMusicStateKey()]) || 0);
+    scGain.dataclick = Math.max(0, Number(state[getDataClickStateKey()]) || 0);
+    scGain.perc = Math.max(0, Number(state.percGainL) || 0, Number(state.percGainR) || 0);
+    scGain.sfx = Math.max(0, Number(state.sfxGain) || 0);
+    if (savedPos && typeof savedPos === 'object') {
+      BUSES.forEach(function (k) {
+        const saved = Number(savedPos[k]);
+        if (Number.isFinite(saved) && saved > 0.02 && scGain[k] <= 0.001) {
+          scGain[k] = Math.max(0, Math.min(1.5, saved));
+        }
+      });
+    }
+    if (applyAudio) {
+      BUSES.forEach(function (id) { try { applyStrip(id); } catch (_) {} });
+    } else if (!_scRevSendMode) {
+      BUSES.forEach(function (id) {
+        const ownVal = Number.isFinite(scGain[id]) ? scGain[id] : 1;
+        const f = $('scCtlFader-' + id); if (f) f.value = String(ownVal);
+        const db = $('scDb-' + id); if (db) db.textContent = scDb(ownVal);
+      });
+    }
+    const mf3 = $('scMasterFader');
+    if (mf3) {
+      mf3.value = String(state.masterOutGain || 1);
+      const md3 = $('scMasterDb'); if (md3) md3.textContent = toDb(state.masterOutGain || 1);
+    }
+    try { syncLimiterUI(); } catch (_) {}
+  };
   requestAnimationFrame(tick);
 })();
