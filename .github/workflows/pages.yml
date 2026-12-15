@@ -27,12 +27,37 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Assemble clean static web bundle
+      - name: Setup Node.js for build minification
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Assemble and protect static web bundle
         run: |
           mkdir -p _site
           cp index.html style.css manifest.json sw.js version.json drive-catalog.json _site/
           cp icon-*.png _site/
           cp -r js audio _site/
+
+          # Minify CSS (removes comments and whitespace)
+          npx --yes esbuild _site/style.css --minify --outfile=_site/style.css --allow-overwrite
+
+          # Safe, zero-lag JS obfuscation (protects js/app.js in DevTools without slowing Web Audio / iPad)
+          npx --yes javascript-obfuscator _site/js/app.js \
+            --output _site/js/app.js \
+            --compact true \
+            --identifier-names-generator hexadecimal \
+            --rename-globals false \
+            --string-array true \
+            --string-array-encoding base64 \
+            --string-array-threshold 0.5 \
+            --control-flow-flattening false \
+            --dead-code-injection false \
+            --self-defending false \
+            --disable-console-output false
+
+          # Verify obfuscated JS syntax before deploying
+          node --check _site/js/app.js
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4

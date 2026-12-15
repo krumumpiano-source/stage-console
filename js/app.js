@@ -1,7 +1,24 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.13';
+    const APP_VERSION = '1.1.14';
     window.__scAppBooted = true;
+
+    // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
+    const METRO_KIT_TRIM_DB = {
+      1: 1.5,
+      2: 1.0,
+      3: 0.5,
+      4: 0.5,
+      5: 0.5,
+      6: -3.0,
+      7: -1.0,
+      8: -1.5,
+      9: 0.5,
+      10: 0.0,
+      11: 0.0,
+      12: 0.5,
+      synth: 4.0
+    };
 
     // ===== UPDATE / INSTALL NUDGE CONTROL =====
     // false = เปิดใช้งานระบบเตือนอัปเดต (แบนเนอร์ / ป้าย / Toast) และปุ่มติดตั้งตามปกติ
@@ -77,7 +94,11 @@
       48: [{ q: 0.5098, mult: 1.0 }, { q: 0.6013, mult: 1.0 }, { q: 0.9000, mult: 1.0 }, { q: 2.5629, mult: 1.0 }]
     };
     function normalizeCutSlope(val) { const n = Number(val); return CUT_SLOPE_STAGES[n] ? n : 12; }
-    function scIsBusAudible(key) { return !scMute[key] && (scSolo == null || scSolo === key); }
+    function scIsBusAudible(key) {
+      // Master PA EQ and Reverb return are downstream/shared buses: soloing any channel must NEVER silence them.
+      if (key === 'master' || key === 'reverb') return !scMute[key];
+      return !scMute[key] && (scSolo == null || scSolo === key);
+    }
     function scApplyBusMuteSolo(key) {
       const ns = scBusEqNodes[key];
       if (!scCtx || !ns) return;
@@ -98,21 +119,81 @@
       ['L', 'R'].forEach((side) => { const sn = ns[side]; if (sn && sn.out) arr.push(sn.out); });
       return arr;
     }
+    // Internal reference tone-shaping EQ (calibrated from RTA analysis; hidden from UI so user 4-band EQ stays flat 0 dB)
+    const SC_INTERNAL_TONE_EQ = {
+      perc: [
+        { type: 'highpass',  freq: 45,   Q: 0.707, gain: 0 },
+        { type: 'peaking',   freq: 260,  Q: 1.1,   gain: -2.0 },
+        { type: 'peaking',   freq: 3600, Q: 1.3,   gain: -3.0 },
+        { type: 'highshelf', freq: 8000, Q: 0.707, gain: -2.5 }
+      ],
+      metro: [
+        { type: 'highpass',  freq: 120,   Q: 0.707, gain: 0 },
+        { type: 'peaking',   freq: 3500,  Q: 1.4,   gain: -2.5 },
+        { type: 'lowpass',   freq: 10000, Q: 0.707, gain: 0 }
+      ],
+      sfx_pa: [
+        { type: 'highpass',  freq: 50,   Q: 0.707, gain: 0 },
+        { type: 'peaking',   freq: 4500, Q: 1.2,   gain: -2.5 },
+        { type: 'highshelf', freq: 8500, Q: 0.707, gain: -2.0 },
+        { type: 'peaking',   freq: 1000, Q: 0.707, gain: 0 }
+      ],
+      sfx_click: [
+        { type: 'highpass',  freq: 130,  Q: 0.707, gain: 0 },
+        { type: 'peaking',   freq: 1800, Q: 1.2,   gain: 1.5 },
+        { type: 'peaking',   freq: 3800, Q: 1.4,   gain: -2.0 },
+        { type: 'lowpass',   freq: 9500, Q: 0.707, gain: 0 }
+      ]
+    };
+    function scGetInternalToneSpec(key, side) {
+      if (key === 'perc') return SC_INTERNAL_TONE_EQ.perc;
+      if (key === 'metro') return SC_INTERNAL_TONE_EQ.metro;
+      if (key === 'sfx') return SC_INTERNAL_TONE_EQ.sfx_pa;
+      if (key === 'sfxiem') return SC_INTERNAL_TONE_EQ.sfx_click;
+      return [];
+    }
+    function scApplySfxInternalToneEq() {
+      const ns = scBusEqNodes.sfx;
+      if (!scCtx || !ns) return;
+      const now = scCtx.currentTime;
+      ['L', 'R'].forEach((side) => {
+        const sn = ns[side];
+        if (!sn || !Array.isArray(sn.tone)) return;
+        const specs = scGetInternalToneSpec('sfx', side);
+        sn.tone.forEach((node, i) => {
+          const sp = specs[i];
+          if (!sp) return;
+          node.type = sp.type;
+          node.frequency.setTargetAtTime(sp.freq, now, 0.01);
+          node.Q.setTargetAtTime(sp.Q, now, 0.01);
+          node.gain.setTargetAtTime(sp.gain, now, 0.01);
+        });
+      });
+    }
     function scEqCreateBus(key, gL, gR, endL, endR) {
       if (!scCtx) return;
       if (!scBusEq[key] || !Array.isArray(scBusEq[key].bands)) {
         scBusEq[key] = {
           on: false,
-          hpfEnabled: false, hpfFreq: 80, hpfSlope: 12,
+          hpfEnabled: false, hpfFreq: 30, hpfSlope: 12,
           lpfEnabled: false, lpfFreq: 18000, lpfSlope: 12,
           bands: JSON.parse(JSON.stringify(EB_DEFAULTS))
         };
       }
       const mkCut = () => [0, 1, 2, 3].map(() => { const f = scCtx.createBiquadFilter(); f.type = 'peaking'; f.frequency.value = 1000; f.Q.value = 0.707; f.gain.value = 0; return f; });
       const mkEq = () => EB_DEFAULTS.map((d) => { const f = scCtx.createBiquadFilter(); f.type = d.type; f.frequency.value = d.freq; f.Q.value = d.Q; f.gain.value = 0; return f; });
-      const mk = (g, end) => {
+      const mkTone = (side) => scGetInternalToneSpec(key, side).map((sp) => {
+        const f = scCtx.createBiquadFilter();
+        f.type = sp.type;
+        f.frequency.value = sp.freq;
+        f.Q.value = sp.Q;
+        f.gain.value = sp.gain;
+        return f;
+      });
+      const mk = (g, end, side) => {
         if (!g || !end) return null;
         try { g.disconnect(); } catch (_) {}
+        const tone = mkTone(side);
         const hpf = mkCut();
         const eq = mkEq();
         const lpf = mkCut();
@@ -121,12 +202,34 @@
         const out = scCtx.createGain();
         out.gain.value = 1;
         let cur = g;
-        [...hpf, ...eq, ...lpf].forEach((n) => { cur.connect(n); cur = n; });
+        [...tone, ...hpf, ...eq, ...lpf].forEach((n) => { cur.connect(n); cur = n; });
+        let busComp = null;
+        let busMakeup = null;
+        if (key === 'perc') {
+          busComp = scCtx.createDynamicsCompressor();
+          busComp.channelCount = 1;
+          busComp.channelCountMode = 'explicit';
+          busComp.channelInterpretation = 'speakers';
+          busComp.threshold.value = -12;
+          busComp.knee.value = 6;
+          busComp.ratio.value = 3;
+          busComp.attack.value = 0.008;
+          busComp.release.value = 0.12;
+          busMakeup = scCtx.createGain();
+          busMakeup.gain.value = Math.pow(10, -1.5 / 20); // -1.5 dB internal bus calibration (matches -14 LUFS DATA without 0 dBFS groove clipping; UI fader stays 0.0 dB)
+          cur.connect(busComp);
+          busComp.connect(busMakeup);
+          cur = busMakeup;
+        }
         cur.connect(out);
         out.connect(end);
-        return { hpf, eq, lpf, out };
+        return { tone, hpf, eq, lpf, comp: busComp, makeup: busMakeup, out };
       };
-      scBusEqNodes[key] = { L: mk(gL, endL), R: mk(gR, endR) };
+      const prevNs = scBusEqNodes[key];
+      if (prevNs) {
+        ['L', 'R'].forEach((side) => { try { prevNs[side]?.out?.disconnect(); } catch (_) {} });
+      }
+      scBusEqNodes[key] = { L: mk(gL, endL, 'L'), R: mk(gR, endR, 'R') };
       scApplyBusMuteSolo(key);
     }
     function scApplyBusEq(key) {
@@ -151,7 +254,7 @@
       });
       // Multi-stage Butterworth HPF (Low-Cut)
       const hpfSpec = (!bypassed && s.hpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.hpfSlope)] || []) : [];
-      const hpfFreq = Math.max(20, Math.min(500, Number(s.hpfFreq) || 80));
+      const hpfFreq = Math.max(20, Math.min(500, Number(s.hpfFreq) || 30));
       // Multi-stage Butterworth LPF (High-Cut)
       const lpfSpec = (!bypassed && s.lpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.lpfSlope)] || []) : [];
       const lpfFreq = Math.max(1000, Math.min(20000, Number(s.lpfFreq) || 18000));
@@ -182,7 +285,7 @@
         if (!s || !Array.isArray(s.bands)) return;
         o[k] = {
           on: !!s.on,
-          hpfEnabled: !!s.hpfEnabled, hpfFreq: s.hpfFreq || 80, hpfSlope: normalizeCutSlope(s.hpfSlope),
+          hpfEnabled: !!s.hpfEnabled, hpfFreq: s.hpfFreq || 30, hpfSlope: normalizeCutSlope(s.hpfSlope),
           lpfEnabled: !!s.lpfEnabled, lpfFreq: s.lpfFreq || 18000, lpfSlope: normalizeCutSlope(s.lpfSlope),
           bands: s.bands.map((b) => ({ type: b.type, freq: b.freq, q: b.Q, gain: b.gain, enabled: b.enabled !== false }))
         };
@@ -193,15 +296,23 @@
     // Persisting before that point would serialize the empty defaults and wipe the user's EQ.
     let scEqHydrated = false;
     function scHydrateBusEqRuntime() { scEqHydrated = true; }
-    function restoreScBusEq(o) {
+    function restoreScBusEq(o, resetMissing = false) {
       if (!o || typeof o !== 'object') return;
-      Object.keys(o).forEach((k) => {
+      Object.keys(scBusEq).forEach((k) => {
         if (!scBusEq[k] || !scBusEq[k].bands) return;
         const src = o[k];
-        if (!src || !Array.isArray(src.bands)) return;
+        if (!src || !Array.isArray(src.bands)) {
+          if (resetMissing) {
+            scBusEq[k].on = false;
+            scBusEq[k].hpfEnabled = false; scBusEq[k].hpfFreq = 30; scBusEq[k].hpfSlope = 12;
+            scBusEq[k].lpfEnabled = false; scBusEq[k].lpfFreq = 18000; scBusEq[k].lpfSlope = 12;
+            scBusEq[k].bands = JSON.parse(JSON.stringify(EB_DEFAULTS));
+          }
+          return;
+        }
         scBusEq[k].on = !!src.on;
         if (typeof src.hpfEnabled === 'boolean') scBusEq[k].hpfEnabled = src.hpfEnabled;
-        if (typeof src.hpfFreq === 'number') scBusEq[k].hpfFreq = src.hpfFreq;
+        if (typeof src.hpfFreq === 'number') scBusEq[k].hpfFreq = (!src.hpfEnabled && src.hpfFreq === 80) ? 30 : src.hpfFreq;
         if (typeof src.hpfSlope === 'number') scBusEq[k].hpfSlope = normalizeCutSlope(src.hpfSlope);
         if (typeof src.lpfEnabled === 'boolean') scBusEq[k].lpfEnabled = src.lpfEnabled;
         if (typeof src.lpfFreq === 'number') scBusEq[k].lpfFreq = src.lpfFreq;
@@ -263,8 +374,9 @@
       scRevConvolverL.normalize = true; scRevConvolverR.normalize = true;
       scRevWetL = scCtx.createGain(); scRevWetL.gain.value = 0;
       scRevWetR = scCtx.createGain(); scRevWetR.gain.value = 0;
-      scRevSendL.connect(scRevConvolverL); scRevConvolverL.connect(scRevWetL); scRevWetL.connect(limiterL);
-      scRevSendR.connect(scRevConvolverR); scRevConvolverR.connect(scRevWetR); scRevWetR.connect(limiterR);
+      scRevSendL.connect(scRevConvolverL); scRevConvolverL.connect(scRevWetL);
+      scRevSendR.connect(scRevConvolverR); scRevConvolverR.connect(scRevWetR);
+      scEqCreateBus('reverb', scRevWetL, scRevWetR, limiterL, limiterR);
     }
     // (Re)build the per-bus send taps. They tap the POST-EQ / post-fader output, so the
     // reverb always reflects the EQ + fader of the channel. Re-run whenever buses are rebuilt
@@ -274,6 +386,7 @@
       scRevTaps.length = 0;
       if (!scCtx || !scRevSendL || !scRevSendR) return;
       Object.keys(scBusEqNodes).forEach((key) => {
+        if (key === 'dataclick' || key === 'sfxiem' || key === 'metro' || key === 'reverb' || key === 'master') return;
         ['L', 'R'].forEach((side) => {
           const ns = scBusEqNodes[key];
           const src = ns && ns[side] && ns[side].out;
@@ -1254,7 +1367,7 @@
       });
     }
 
-    const MAX_SEQ_STEPS = 32;
+    const MAX_SEQ_STEPS = 128;
 
     const percussionInstruments = [
       { id: 'conga_hi',   name: 'CONGA HI',      gain: 1.00, urls: { 1: './audio/conca-1-low.wav', 2: './audio/conca-1-p2.wav', 3: './audio/conca-1-mid.wav', 4: './audio/conca-1-hi.wav' },      buffers: { 1: null, 2: null, 3: null, 4: null }, steps: [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,3,2] },
@@ -1270,10 +1383,10 @@
       { id: 'cowbell_3', name: 'COWBELL 3',       gain: 0.85, urls: { 1: './audio/cowbell-3-low.wav', 2: './audio/cowbell-3-p2.wav', 3: './audio/cowbell-3-mid.wav', 4: './audio/cowbell-3-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
       { id: 'khong_lg',  name: 'ฆ้อง ใหญ่',       gain: 0.90, urls: { 1: './audio/khong-large.wav' },                       buffers: { 1: null }, steps: Array(16).fill(0) },
       { id: 'khong_md',  name: 'ฆ้อง กลาง',       gain: 0.88, urls: { 1: './audio/khong-medium.wav' },                      buffers: { 1: null }, steps: Array(16).fill(0) },
-      { id: 'khong_sm',  name: 'ฆ้อง เล็ก',       gain: 0.85, urls: { 1: './audio/khong-small.wav' },                       buffers: { 1: null }, steps: Array(16).fill(0) },
-      { id: 'shaker_hi', name: 'SHAKER HI',    gain: 0.85, urls: { 1: './audio/shaker-hi-low.wav', 2: './audio/shaker-hi-p2.wav', 3: './audio/shaker-hi-mid.wav', 4: './audio/shaker-hi-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
-      { id: 'shaker_lo', name: 'SHAKER LOW',   gain: 0.80, urls: { 1: './audio/shaker-low-low.wav', 2: './audio/shaker-low-p2.wav', 3: './audio/shaker-low-mid.wav', 4: './audio/shaker-low-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
-      { id: 'tambourine', name: 'TAMBOURINE',    gain: 0.85, urls: { 1: './audio/tambourine-low.wav', 2: './audio/tambourine-p2.wav', 3: './audio/tambourine-mid.wav', 4: './audio/tambourine-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
+      { id: 'khong_sm',  name: 'ฆ้อง เล็ก',       gain: 2.20, urls: { 1: './audio/khong-small.wav' },                       buffers: { 1: null }, steps: Array(16).fill(0) },
+      { id: 'shaker_hi', name: 'SHAKER HI',    gain: 0.42, urls: { 1: './audio/shaker-hi-low.wav', 2: './audio/shaker-hi-p2.wav', 3: './audio/shaker-hi-mid.wav', 4: './audio/shaker-hi-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
+      { id: 'shaker_lo', name: 'SHAKER LOW',   gain: 0.45, urls: { 1: './audio/shaker-low-low.wav', 2: './audio/shaker-low-p2.wav', 3: './audio/shaker-low-mid.wav', 4: './audio/shaker-low-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
+      { id: 'tambourine', name: 'TAMBOURINE',    gain: 0.55, urls: { 1: './audio/tambourine-low.wav', 2: './audio/tambourine-p2.wav', 3: './audio/tambourine-mid.wav', 4: './audio/tambourine-hi.wav' }, buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
       { id: 'claps',      name: 'CLAPS',          gain: 0.88, urls: { 1: './audio/claps-low.wav',        2: './audio/claps-p2.wav',        3: './audio/claps-mid.wav',        4: './audio/claps-hi.wav' },        buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
       { id: 'guiro_1',   name: 'GUIRO 1',         gain: 0.85, urls: { 1: './audio/guiro-1-low.wav',      2: './audio/guiro-1-p2.wav',      3: './audio/guiro-1-mid.wav',      4: './audio/guiro-1-hi.wav' },     buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
       { id: 'guiro_2',   name: 'GUIRO 2',         gain: 0.85, urls: { 1: './audio/guiro-2-low.wav',      2: './audio/guiro-2-p2.wav',      3: './audio/guiro-2-mid.wav',      4: './audio/guiro-2-hi.wav' },     buffers: { 1: null, 2: null, 3: null, 4: null }, steps: Array(16).fill(0) },
@@ -1287,7 +1400,7 @@
       { id: 'chaab_mo',  name: 'ฉาบกลาง เปิด',     gain: 0.88, urls: { 1: './audio/chaab-md-open.wav'  }, buffers: { 1: null }, steps: Array(16).fill(0) },
       { id: 'chaab_mc',  name: 'ฉาบกลาง ปิด',     gain: 0.85, urls: { 1: './audio/chaab-md-close.wav' }, buffers: { 1: null }, steps: Array(16).fill(0) },
       { id: 'chaab_lo',  name: 'ฉาบใหญ่ เปิด',     gain: 0.88, urls: { 1: './audio/chaab-lg-open.wav'  }, buffers: { 1: null }, steps: Array(16).fill(0) },
-      { id: 'chaab_lc',  name: 'ฉาบใหญ่ ปิด',     gain: 0.85, urls: { 1: './audio/chaab-lg-close.wav' }, buffers: { 1: null }, steps: Array(16).fill(0) },
+      { id: 'chaab_lc',  name: 'ฉาบใหญ่ ปิด',     gain: 1.35, urls: { 1: './audio/chaab-lg-close.wav' }, buffers: { 1: null }, steps: Array(16).fill(0) },
       { id: 'pomang_1', name: 'เปิงมาง 1',      gain: 0.90, urls: { 1: './audio/pomang_1.wav' }, buffers: { 1: null }, steps: Array(16).fill(0) },
       { id: 'pomang_2', name: 'เปิงมาง 2',      gain: 0.90, urls: { 1: './audio/pomang_2.wav' }, buffers: { 1: null }, steps: Array(16).fill(0) },
       { id: 'pomang_3', name: 'เปิงมาง 3',      gain: 0.90, urls: { 1: './audio/pomang_3.wav' }, buffers: { 1: null }, steps: Array(16).fill(0) },
@@ -1375,139 +1488,110 @@
       chab:    ['chaab_mo'],
       gong:    ['khong_lg']
     };
-    // Reverse map: real instrument id → legacy velocity-preset lane (see resolvePercPresetVelocity).
+    // Reverse map: real instrument id → legacy velocity-preset lane (covers ALL 38 instruments so none get stuck at flat 80).
     const PERC_INST_TO_LANE = {
       cowbell_1: 'cowbell', cowbell_2: 'cowbell', cowbell_3: 'cowbell',
       ching_open: 'ching', ching_close: 'chub',
       chaab_mo: 'chab', chaab_mc: 'chab', chaab_lo: 'chab', chaab_lc: 'chab',
-      khong_lg: 'gong', khong_md: 'gong', khong_sm: 'gong'
+      khong_lg: 'gong', khong_md: 'gong', khong_sm: 'gong',
+      shaker_hi: 'bongo_hi', shaker_lo: 'bongo_hi',
+      tambourine: 'bongo_hi', guiro_1: 'bongo_hi', guiro_2: 'bongo_hi',
+      claps: 'conga_hi_m',
+      timb14o: 'conga_hi', timb15o: 'conga_hi',
+      timb14r: 'cowbell', timb15r: 'cowbell',
+      glong2_L: 'conga_lo', glong2_s: 'conga_hi', glong2_c: 'conga_hi_m',
+      pomang_1: 'bongo_hi', pomang_2: 'bongo_hi', pomang_3: 'bongo_hi', pomang_4: 'bongo_hi',
+      pomang_m: 'bongo_hi_m'
     };
 
     // ===== PERCUSSION FIXED GRID VELOCITY FORMULA PRESETS (ported from Rhythm Box) =====
     const VELOCITY_PRESET_OFF_ID = 'off';
     const VELOCITY_GRID_STEPS = 16;
     const VELOCITY_STEP_LABELS = ['1', 'e', '&', 'a', '2', 'e', '&', 'a', '3', 'e', '&', 'a', '4', 'e', '&', 'a'];
-    const VELOCITY_BALANCE_ANCHOR_ID = 'ballad_soft';
+    const VELOCITY_BALANCE_ANCHOR_ID = 'mf';
     const VEL_LS_PRESETS_KEY = 'soulciety_perc_vel_presets_v1';
     const VEL_LS_ACTIVE_KEY = 'soulciety_perc_vel_active_v1';
     const VEL_LS_AUTOBAL_KEY = 'soulciety_perc_vel_autobal_v1';
 
     function velFlat16(v) { return Array(16).fill(v); }
 
-    // Built-in 13-lane × 16-step velocity formulas (lane names mapped to SoulCiety percussion ids)
+    // 4 Musical Dynamic Presets (pp / p / mf / ff) mapped directly to the 4 real sample layers
+    // (Layer boundaries: pp 1-56 | p 57-86 | mf 87-113 | ff 114-127)
     const BUILTIN_VELOCITY_PRESETS = [
       {
-        id: 'pop_live', name: 'Pop / Live Balanced', builtin: true,
-        description: 'บาลานซ์สดสไตล์ Pop/Live เน้นช่องตก-ยกนุ่มไม่บาดหู',
+        id: 'pp', name: 'pp · Pianissimo (เบานุ่มมาก)', builtin: true,
+        description: 'ไดนามิคเบานุ่มมาก (Layer 1 pp · vel 24–46) เหมาะกับท่อนอินโทร/เพลงช้า/อะคูสติก',
         grid: {
-          conga_hi:   [ 84, 58, 74, 58, 80, 58, 76, 58, 84, 58, 74, 58, 80, 58, 76, 60],
-          conga_hi_m: [ 76, 52, 66, 52, 74, 52, 68, 52, 76, 52, 66, 52, 74, 52, 68, 54],
-          conga_lo:   [ 86, 60, 76, 60, 82, 60, 78, 60, 86, 60, 76, 60, 82, 60, 78, 62],
-          conga_lo_m: [ 76, 52, 66, 52, 74, 52, 68, 52, 76, 52, 66, 52, 74, 52, 68, 54],
-          bongo_hi:   [ 82, 56, 72, 56, 78, 56, 74, 56, 82, 56, 72, 56, 78, 56, 74, 58],
-          bongo_hi_m: [ 74, 50, 64, 50, 72, 50, 66, 50, 74, 50, 64, 50, 72, 50, 66, 52],
-          bongo_lo:   [ 84, 58, 74, 58, 80, 58, 76, 58, 84, 58, 74, 58, 80, 58, 76, 60],
-          bongo_lo_m: [ 74, 50, 64, 50, 72, 50, 66, 50, 74, 50, 64, 50, 72, 50, 66, 52],
-          cowbell:    [ 78, 56, 68, 56, 74, 56, 68, 56, 78, 56, 68, 56, 74, 56, 70, 58],
-          ching:      [ 78, 56, 68, 56, 76, 56, 68, 56, 78, 56, 68, 56, 76, 56, 70, 58],
-          chub:       [ 82, 60, 72, 60, 80, 60, 72, 60, 82, 60, 72, 60, 80, 60, 74, 62],
-          chab:       [ 74, 54, 68, 54, 72, 54, 68, 54, 74, 54, 68, 54, 72, 54, 70, 56],
-          gong:       [ 88, 70, 76, 70, 80, 70, 76, 70, 84, 70, 76, 70, 80, 70, 78, 72]
+          conga_hi:   [ 44, 28, 38, 28, 42, 28, 38, 28, 44, 28, 38, 28, 42, 28, 40, 30],
+          conga_hi_m: [ 40, 24, 34, 24, 38, 24, 34, 24, 40, 24, 34, 24, 38, 24, 36, 26],
+          conga_lo:   [ 46, 30, 40, 30, 44, 30, 40, 30, 46, 30, 40, 30, 44, 30, 42, 32],
+          conga_lo_m: [ 40, 24, 34, 24, 38, 24, 34, 24, 40, 24, 34, 24, 38, 24, 36, 26],
+          bongo_hi:   [ 42, 26, 36, 26, 40, 26, 36, 26, 42, 26, 36, 26, 40, 26, 38, 28],
+          bongo_hi_m: [ 38, 24, 32, 24, 36, 24, 32, 24, 38, 24, 32, 24, 36, 24, 34, 26],
+          bongo_lo:   [ 44, 28, 38, 28, 42, 28, 38, 28, 44, 28, 38, 28, 42, 28, 40, 30],
+          bongo_lo_m: [ 38, 24, 32, 24, 36, 24, 32, 24, 38, 24, 32, 24, 36, 24, 34, 26],
+          cowbell:    [ 42, 28, 36, 28, 40, 28, 36, 28, 42, 28, 36, 28, 40, 28, 38, 30],
+          ching:      [ 44, 30, 38, 30, 42, 30, 38, 30, 44, 30, 38, 30, 42, 30, 40, 32],
+          chub:       [ 46, 32, 40, 32, 44, 32, 40, 32, 46, 32, 40, 32, 44, 32, 42, 34],
+          chab:       [ 40, 26, 36, 26, 38, 26, 36, 26, 40, 26, 36, 26, 38, 26, 38, 28],
+          gong:       [ 46, 34, 40, 34, 44, 34, 40, 34, 46, 34, 40, 34, 44, 34, 42, 36]
         }
       },
       {
-        id: 'rock_punchy', name: 'Rock / Punchy', builtin: true,
-        description: 'หนักแน่นพุ่งหน้าเวทีเข้าเลเยอร์ Hard เต็มแรง',
+        id: 'p', name: 'p · Piano (เบา-นุ่มนวล)', builtin: true,
+        description: 'ไดนามิคเบานุ่มนวล (Layer 2 p · vel 56–76) เหมาะกับท่อน Verse / เพลงป๊อปนุ่มๆ',
         grid: {
-          conga_hi:   [ 94, 72, 84, 72, 90, 72, 84, 72, 94, 72, 84, 72, 90, 72, 86, 74],
-          conga_hi_m: [ 86, 64, 76, 64, 82, 64, 76, 64, 86, 64, 76, 64, 82, 64, 78, 66],
-          conga_lo:   [ 96, 74, 86, 74, 92, 74, 86, 74, 96, 74, 86, 74, 92, 74, 88, 76],
-          conga_lo_m: [ 86, 64, 76, 64, 82, 64, 76, 64, 86, 64, 76, 64, 82, 64, 78, 66],
-          bongo_hi:   [ 92, 70, 82, 70, 88, 70, 82, 70, 92, 70, 82, 70, 88, 70, 84, 72],
-          bongo_hi_m: [ 84, 62, 74, 62, 80, 62, 74, 62, 84, 62, 74, 62, 80, 62, 76, 64],
-          bongo_lo:   [ 94, 72, 84, 72, 90, 72, 84, 72, 94, 72, 84, 72, 90, 72, 86, 74],
-          bongo_lo_m: [ 84, 62, 74, 62, 80, 62, 74, 62, 84, 62, 74, 62, 80, 62, 76, 64],
-          cowbell:    [ 92, 70, 82, 70, 88, 70, 82, 70, 92, 70, 82, 70, 88, 70, 84, 72],
-          ching:      [ 88, 66, 78, 66, 86, 66, 78, 66, 88, 66, 78, 66, 86, 66, 80, 68],
-          chub:       [ 92, 70, 82, 70, 90, 70, 82, 70, 92, 70, 82, 70, 90, 70, 84, 72],
-          chab:       [ 84, 64, 76, 64, 82, 64, 76, 64, 84, 64, 76, 64, 82, 64, 78, 66],
-          gong:       [ 98, 80, 86, 80, 90, 80, 86, 80, 94, 80, 86, 80, 90, 80, 88, 82]
+          conga_hi:   [ 74, 58, 68, 58, 72, 58, 68, 58, 74, 58, 68, 58, 72, 58, 70, 60],
+          conga_hi_m: [ 70, 56, 64, 56, 68, 56, 64, 56, 70, 56, 64, 56, 68, 56, 66, 58],
+          conga_lo:   [ 76, 60, 70, 60, 74, 60, 70, 60, 76, 60, 70, 60, 74, 60, 72, 62],
+          conga_lo_m: [ 70, 56, 64, 56, 68, 56, 64, 56, 70, 56, 64, 56, 68, 56, 66, 58],
+          bongo_hi:   [ 72, 56, 66, 56, 70, 56, 66, 56, 72, 56, 66, 56, 70, 56, 68, 58],
+          bongo_hi_m: [ 68, 54, 62, 54, 66, 54, 62, 54, 68, 54, 62, 54, 66, 54, 64, 56],
+          bongo_lo:   [ 74, 58, 68, 58, 72, 58, 68, 58, 74, 58, 68, 58, 72, 58, 70, 60],
+          bongo_lo_m: [ 68, 54, 62, 54, 66, 54, 62, 54, 68, 54, 62, 54, 66, 54, 64, 56],
+          cowbell:    [ 72, 58, 66, 58, 70, 58, 66, 58, 72, 58, 66, 58, 70, 58, 68, 60],
+          ching:      [ 72, 58, 66, 58, 70, 58, 66, 58, 72, 58, 66, 58, 70, 58, 68, 60],
+          chub:       [ 74, 60, 68, 60, 72, 60, 68, 60, 74, 60, 68, 60, 72, 60, 70, 62],
+          chab:       [ 68, 56, 64, 56, 66, 56, 64, 56, 68, 56, 64, 56, 66, 56, 66, 58],
+          gong:       [ 76, 64, 70, 64, 74, 64, 70, 64, 76, 64, 70, 64, 74, 64, 72, 66]
         }
       },
       {
-        id: 'funk_groove', name: 'Funk / Groove', builtin: true,
-        description: 'กรูฟแน่นคม Ghost Note ชัด Hi-Hat 16th หนัก-เบาสลับมือ',
+        id: 'mf', name: 'mf · Mezzo-Forte (กลาง-สมดุล)', builtin: true,
+        description: 'ไดนามิคกลางสมดุล (Layer 3 mf · vel 84–104) มาตรฐานเล่นสดบนเวที',
         grid: {
-          conga_hi:   [ 88, 56, 78, 58, 82, 56, 80, 58, 88, 56, 78, 58, 82, 56, 80, 60],
-          conga_hi_m: [ 80, 50, 70, 52, 74, 50, 72, 52, 80, 50, 70, 52, 74, 50, 72, 54],
-          conga_lo:   [ 90, 58, 80, 60, 84, 58, 82, 60, 90, 58, 80, 60, 84, 58, 82, 62],
-          conga_lo_m: [ 80, 50, 70, 52, 74, 50, 72, 52, 80, 50, 70, 52, 74, 50, 72, 54],
-          bongo_hi:   [ 86, 54, 76, 56, 80, 54, 78, 56, 86, 54, 76, 56, 80, 54, 78, 58],
-          bongo_hi_m: [ 78, 48, 68, 50, 72, 48, 70, 50, 78, 48, 68, 50, 72, 48, 70, 52],
-          bongo_lo:   [ 88, 56, 78, 58, 82, 56, 80, 58, 88, 56, 78, 58, 82, 56, 80, 60],
-          bongo_lo_m: [ 78, 48, 68, 50, 72, 48, 70, 50, 78, 48, 68, 50, 72, 48, 70, 52],
-          cowbell:    [ 84, 54, 74, 54, 78, 54, 74, 54, 84, 54, 74, 54, 78, 54, 76, 56],
-          ching:      [ 80, 54, 70, 54, 76, 54, 70, 54, 80, 54, 70, 54, 76, 54, 72, 56],
-          chub:       [ 84, 58, 74, 58, 80, 58, 74, 58, 84, 58, 74, 58, 80, 58, 76, 60],
-          chab:       [ 76, 50, 68, 50, 72, 50, 68, 50, 76, 50, 68, 50, 72, 50, 70, 52],
-          gong:       [ 88, 68, 76, 68, 80, 68, 76, 68, 84, 68, 76, 68, 80, 68, 78, 70]
+          conga_hi:   [102, 84, 94, 84, 98, 84, 96, 84,102, 84, 94, 84, 98, 84, 96, 86],
+          conga_hi_m: [ 96, 82, 88, 82, 94, 82, 90, 82, 96, 82, 88, 82, 94, 82, 90, 84],
+          conga_lo:   [104, 86, 96, 86,100, 86, 98, 86,104, 86, 96, 86,100, 86, 98, 88],
+          conga_lo_m: [ 96, 82, 88, 82, 94, 82, 90, 82, 96, 82, 88, 82, 94, 82, 90, 84],
+          bongo_hi:   [100, 84, 92, 84, 96, 84, 94, 84,100, 84, 92, 84, 96, 84, 94, 86],
+          bongo_hi_m: [ 94, 80, 86, 80, 92, 80, 88, 80, 94, 80, 86, 80, 92, 80, 88, 82],
+          bongo_lo:   [102, 84, 94, 84, 98, 84, 96, 84,102, 84, 94, 84, 98, 84, 96, 86],
+          bongo_lo_m: [ 94, 80, 86, 80, 92, 80, 88, 80, 94, 80, 86, 80, 92, 80, 88, 82],
+          cowbell:    [100, 84, 92, 84, 96, 84, 92, 84,100, 84, 92, 84, 96, 84, 94, 86],
+          ching:      [ 98, 84, 90, 84, 96, 84, 90, 84, 98, 84, 90, 84, 96, 84, 92, 86],
+          chub:       [102, 86, 94, 86,100, 86, 94, 86,102, 86, 94, 86,100, 86, 96, 88],
+          chab:       [ 96, 82, 90, 82, 94, 82, 90, 82, 96, 82, 90, 82, 94, 82, 92, 84],
+          gong:       [104, 88, 96, 88,100, 88, 96, 88,104, 88, 96, 88,100, 88, 98, 90]
         }
       },
       {
-        id: 'ballad_soft', name: 'Ballad / Soft Acoustic', builtin: true,
-        description: 'นุ่มละมุนเพลงช้า/อะคูสติก เลเยอร์ Soft-Med อุ่นหู ไม่กระแทก',
+        id: 'ff', name: 'ff · Fortissimo (หนักแน่นเต็มแรง)', builtin: true,
+        description: 'ไดนามิคหนักแน่นพุ่งเต็มแรง (Layer 4 ff · vel 114–127) เหมาะกับท่อนฮุก/ลำซิ่ง/มันส์สุด',
         grid: {
-          conga_hi:   [ 70, 48, 60, 48, 66, 48, 62, 48, 70, 48, 60, 48, 66, 48, 62, 50],
-          conga_hi_m: [ 64, 44, 54, 44, 60, 44, 56, 44, 64, 44, 54, 44, 60, 44, 56, 46],
-          conga_lo:   [ 72, 50, 62, 50, 68, 50, 64, 50, 72, 50, 62, 50, 68, 50, 64, 52],
-          conga_lo_m: [ 64, 44, 54, 44, 60, 44, 56, 44, 64, 44, 54, 44, 60, 44, 56, 46],
-          bongo_hi:   [ 68, 46, 58, 46, 64, 46, 60, 46, 68, 46, 58, 46, 64, 46, 60, 48],
-          bongo_hi_m: [ 62, 42, 52, 42, 58, 42, 54, 42, 62, 42, 52, 42, 58, 42, 54, 44],
-          bongo_lo:   [ 70, 48, 60, 48, 66, 48, 62, 48, 70, 48, 60, 48, 66, 48, 62, 50],
-          bongo_lo_m: [ 62, 42, 52, 42, 58, 42, 54, 42, 62, 42, 52, 42, 58, 42, 54, 44],
-          cowbell:    [ 64, 46, 56, 46, 60, 46, 56, 46, 64, 46, 56, 46, 60, 46, 58, 48],
-          ching:      [ 66, 46, 56, 46, 64, 46, 56, 46, 66, 46, 56, 46, 64, 46, 58, 48],
-          chub:       [ 70, 50, 60, 50, 68, 50, 60, 50, 70, 50, 60, 50, 68, 50, 62, 52],
-          chab:       [ 62, 44, 54, 44, 60, 44, 54, 44, 62, 44, 54, 44, 60, 44, 56, 46],
-          gong:       [ 76, 58, 64, 58, 68, 58, 64, 58, 72, 58, 64, 58, 68, 58, 66, 60]
-        }
-      },
-      {
-        id: 'lukthung_samcha', name: 'ลูกทุ่ง / สามช่า (Upbeat)', builtin: true,
-        description: 'เด้งสนุกสไตล์ไทย เน้นจังหวะยก (&) ของ Congas/Bongos และ Kick-Snare แน่นกระชับ',
-        grid: {
-          conga_hi:   [ 86, 64, 92, 66, 84, 64, 94, 66, 86, 64, 92, 66, 84, 64, 94, 68],
-          conga_hi_m: [ 78, 56, 84, 58, 76, 56, 86, 58, 78, 56, 84, 58, 76, 56, 86, 60],
-          conga_lo:   [ 88, 66, 94, 68, 86, 66, 96, 68, 88, 66, 94, 68, 86, 66, 96, 70],
-          conga_lo_m: [ 78, 56, 84, 58, 76, 56, 86, 58, 78, 56, 84, 58, 76, 56, 86, 60],
-          bongo_hi:   [ 84, 62, 90, 64, 82, 62, 92, 64, 84, 62, 90, 64, 82, 62, 92, 66],
-          bongo_hi_m: [ 76, 54, 82, 56, 74, 54, 84, 56, 76, 54, 82, 56, 74, 54, 84, 58],
-          bongo_lo:   [ 86, 64, 92, 66, 84, 64, 94, 66, 86, 64, 92, 66, 84, 64, 94, 68],
-          bongo_lo_m: [ 76, 54, 82, 56, 74, 54, 84, 56, 76, 54, 82, 56, 74, 54, 84, 58],
-          cowbell:    [ 84, 62, 96, 62, 82, 62, 96, 62, 84, 62, 96, 62, 82, 62, 98, 64],
-          ching:      [ 84, 58, 76, 58, 84, 58, 76, 58, 84, 58, 76, 58, 84, 58, 78, 60],
-          chub:       [ 88, 62, 80, 62, 88, 62, 80, 62, 88, 62, 80, 62, 88, 62, 82, 64],
-          chab:       [ 76, 56, 88, 56, 76, 56, 88, 56, 76, 56, 88, 56, 76, 56, 90, 58],
-          gong:       [ 94, 72, 80, 72, 84, 72, 80, 72, 90, 72, 80, 72, 84, 72, 82, 74]
-        }
-      },
-      {
-        id: 'studio_flat', name: 'Studio Flat (คงที่ทุกช่อง)', builtin: true,
-        description: 'ค่าคงที่บาลานซ์ทุกช่องกริดต่อชิ้นกลอง เหมาะสำหรับคุมความดังให้นิ่งสนิททุกเพลง',
-        grid: {
-          conga_hi:   velFlat16(78),
-          conga_hi_m: velFlat16(72),
-          conga_lo:   velFlat16(80),
-          conga_lo_m: velFlat16(72),
-          bongo_hi:   velFlat16(76),
-          bongo_hi_m: velFlat16(70),
-          bongo_lo:   velFlat16(78),
-          bongo_lo_m: velFlat16(70),
-          cowbell:    velFlat16(74),
-          ching:      velFlat16(74),
-          chub:       velFlat16(78),
-          chab:       velFlat16(72),
-          gong:       velFlat16(84)
+          conga_hi:   [126,114,120,114,124,114,122,114,126,114,120,114,124,114,122,116],
+          conga_hi_m: [122,112,118,112,120,112,118,112,122,112,118,112,120,112,118,114],
+          conga_lo:   [127,116,122,116,125,116,124,116,127,116,122,116,125,116,124,118],
+          conga_lo_m: [122,112,118,112,120,112,118,112,122,112,118,112,120,112,118,114],
+          bongo_hi:   [125,114,120,114,123,114,120,114,125,114,120,114,123,114,122,116],
+          bongo_hi_m: [120,112,116,112,118,112,116,112,120,112,116,112,118,112,116,114],
+          bongo_lo:   [126,114,120,114,124,114,122,114,126,114,120,114,124,114,122,116],
+          bongo_lo_m: [120,112,116,112,118,112,116,112,120,112,116,112,118,112,116,114],
+          cowbell:    [126,114,120,114,124,114,120,114,126,114,120,114,124,114,122,116],
+          ching:      [124,114,118,114,122,114,118,114,124,114,118,114,122,114,120,116],
+          chub:       [126,116,120,116,124,116,120,116,126,116,120,116,124,116,122,118],
+          chab:       [122,112,118,112,120,112,118,112,122,112,118,112,120,112,120,114],
+          gong:       [127,118,122,118,125,118,122,118,127,118,122,118,125,118,124,120]
         }
       }
     ];
@@ -1524,10 +1608,13 @@
       const out = {};
       const defaultRow = Array(VELOCITY_GRID_STEPS).fill(80);
       percussionInstruments.forEach((inst) => {
-        // New instrument ids may not exist in the built-in/named preset grids yet —
-        // fall back to a default row instead of dereferencing undefined[0].
+        // Resolve by exact instrument id first, then via PERC_INST_TO_LANE alias so all 38
+        // instruments inherit the preset's real dynamic curve instead of flat 80.
+        const lane = PERC_INST_TO_LANE[inst.id];
         const src = Array.isArray(safeGrid[inst.id]) ? safeGrid[inst.id]
-                  : (Array.isArray(fallback[inst.id]) ? fallback[inst.id] : defaultRow);
+                  : (lane && Array.isArray(safeGrid[lane]) ? safeGrid[lane]
+                  : (Array.isArray(fallback[inst.id]) ? fallback[inst.id]
+                  : (lane && Array.isArray(fallback[lane]) ? fallback[lane] : defaultRow)));
         if (!Array.isArray(src) || src.length === 0) { out[inst.id] = defaultRow.slice(); return; }
         out[inst.id] = Array.from({ length: VELOCITY_GRID_STEPS }, (_, idx) =>
           clampVelocity(src[idx], src[idx])
@@ -1596,9 +1683,9 @@
     }
 
     function loadAutoBalanceEnabled() {
-      if (typeof localStorage === 'undefined') return true;
-      try { const raw = localStorage.getItem(VEL_LS_AUTOBAL_KEY); return raw === null ? true : raw === '1'; }
-      catch { return true; }
+      if (typeof localStorage === 'undefined') return false;
+      try { const raw = localStorage.getItem(VEL_LS_AUTOBAL_KEY); return raw === null ? false : raw === '1'; }
+      catch { return false; }
     }
 
     function saveAutoBalanceEnabled(enabled) {
@@ -1653,22 +1740,23 @@
     }
 
     function computeVelocityBalanceTrims(preset) {
+      // Built-in dynamic presets (pp / p / mf / ff) MUST preserve their true dynamic loudness contrast
+      // without Auto-Balance flattening pp up to ff. Only custom user presets receive gentle trim.
       const trims = {};
-      const anchor = BUILTIN_VELOCITY_PRESETS.find((p) => p.id === VELOCITY_BALANCE_ANCHOR_ID) || BUILTIN_VELOCITY_PRESETS[0];
-      const isActive = Boolean(preset && preset.id !== VELOCITY_PRESET_OFF_ID && preset.grid);
+      const anchor = BUILTIN_VELOCITY_PRESETS.find((p) => p.id === VELOCITY_BALANCE_ANCHOR_ID) || BUILTIN_VELOCITY_PRESETS[2] || BUILTIN_VELOCITY_PRESETS[0];
+      const isBuiltinDynamic = Boolean(preset && ['pp', 'p', 'mf', 'ff'].includes(preset.id));
+      const isActive = Boolean(preset && preset.id !== VELOCITY_PRESET_OFF_ID && preset.grid && !isBuiltinDynamic);
       percussionInstruments.forEach((inst) => {
         if (!isActive || preset.id === anchor.id) {
           trims[inst.id] = { gainMult: 1.0, db: 0 };
           return;
         }
-        const refVel = getRepresentativeLaneVelocity(anchor.grid[inst.id]);
-        const curVel = getRepresentativeLaneVelocity(preset.grid[inst.id]);
-        const exp = 1.15;
-        const minMult = 0.4;
-        const row = preset.grid[inst.id] || [curVel];
-        const peakVel = Math.max(...row.map((v) => clampVelocity(v, curVel)));
-        let rawMult = Math.pow(refVel / curVel, exp);
-        const gainMult = Math.round(Math.max(minMult, Math.min(1.6, rawMult)) * 10000) / 10000;
+        const lane = PERC_INST_TO_LANE[inst.id];
+        const refVel = getRepresentativeLaneVelocity(anchor.grid[inst.id] || (lane && anchor.grid[lane]));
+        const curVel = getRepresentativeLaneVelocity(preset.grid[inst.id] || (lane && preset.grid[lane]));
+        const exp = 0.45;
+        const rawMult = Math.pow(refVel / curVel, exp);
+        const gainMult = Math.round(Math.max(0.85, Math.min(1.15, rawMult)) * 10000) / 10000;
         const db = Math.round(20 * Math.log10(gainMult) * 10) / 10;
         trims[inst.id] = { gainMult, db: Object.is(db, -0) ? 0 : db };
       });
@@ -2063,14 +2151,58 @@
       const base = {};
       percussionInstruments.forEach((inst) => {
         const src = expanded[inst.id];
-        if (Array.isArray(src)) {
-          base[inst.id] = src.length >= 32 ? src.slice(0, 32) : [...src.slice(0, 16), ...src.slice(0, 16)];
+        if (Array.isArray(src) && src.length > 0) {
+          const out = new Array(MAX_SEQ_STEPS);
+          for (let i = 0; i < MAX_SEQ_STEPS; i++) out[i] = src[i % src.length] || 0;
+          base[inst.id] = out;
         } else {
-          base[inst.id] = Array(32).fill(0);
+          base[inst.id] = Array(MAX_SEQ_STEPS).fill(0);
         }
       });
       return base;
     }
+
+    /**
+     * Build a musical 4-bar (64-step) or 8-bar (128-step) groove with natural human variations:
+     *   - barBase: 16-step foundation pattern
+     *   - barMods: optional per-bar overrides { 2: {...}, 4: {...}, 6: {...}, 8: {...} } (1-indexed bars)
+     *              where each lane either replaces that bar (16-step array) or merges non-zero hits.
+     */
+    function makePhraseGroove(barBase, barMods = {}, bars = 4) {
+      const totalBars = [4, 8].includes(bars) ? bars : 4;
+      const g = makeGroove(barBase);
+      Object.keys(barMods || {}).forEach((barNumStr) => {
+        const barIdx = Number(barNumStr) - 1;
+        if (barIdx < 0 || barIdx >= totalBars) return;
+        const mod = barMods[barNumStr];
+        if (!mod) return;
+        const expandedMod = { ...mod };
+        Object.keys(PERC_LANE_ALIASES).forEach((lane) => {
+          if (Array.isArray(mod[lane])) {
+            PERC_LANE_ALIASES[lane].forEach((t) => {
+              if (!Array.isArray(expandedMod[t])) expandedMod[t] = mod[lane];
+            });
+          }
+        });
+        Object.keys(expandedMod).forEach((instId) => {
+          const arr = expandedMod[instId];
+          if (!Array.isArray(arr) || !g[instId]) return;
+          const off = barIdx * 16;
+          for (let i = 0; i < Math.min(16, arr.length); i++) {
+            g[instId][off + i] = arr[i] || 0;
+          }
+        });
+      });
+      // For 4-bar grooves, tile bars 1-4 into bars 5-8 so switching to 8 BARS seamlessly repeats
+      if (totalBars === 4) {
+        Object.keys(g).forEach((instId) => {
+          for (let i = 0; i < 64; i++) g[instId][64 + i] = g[instId][i];
+        });
+      }
+      return g;
+    }
+
+    const factoryGrooveBars = {};
 
     const groovePresets = {
       // Cha Cha Cha: Conga tumbao + Bongo martillo + Cowbell on 1-2-3-4&
@@ -2166,374 +2298,621 @@
     ].forEach((k) => { groovePresets[k] = makeGroove({}); });
 
 
-    // ===== 48 STANDARD FACTORY PERCUSSION GROOVES (Banks F1–F4) =====
+    // ===== 48 STANDARD FACTORY PERCUSSION GROOVES (Banks F1–F4 · 4–8 Bars with Human Phrasing) =====
+    // IRON RULE: Banks F1, F2, F4 use STRICTLY international instruments (ZERO Thai instruments!).
+    //            Bank F3 uses authentic Thai rhythms & real Thai percussion samples (8-bar phrasing).
     Object.assign(groovePresets, {
-      // --- BANK F1: POP / ROCK / FUNK / ACOUSTIC ---
-      // F1-01: Pop 8-Beat
-      fac_f1_01: makeGroove({
+      // --- BANK F1: POP / ROCK / FUNK / ACOUSTIC (4-bar phrasing, international instruments ONLY) ---
+      // F1-01: Pop 8-Beat — Shaker + Tambourine backbeat + warm Conga pocket + Bar 4 turnaround
+      fac_f1_01: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,2,0, 2,0,0,0, 0,0,2,0],
         conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
-        conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,3,0],
-        bongo_hi:   [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0],
-        cowbell:    [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0]
-      }),
-      // F1-02: Pop 16-Beat
-      fac_f1_02: makeGroove({
+        conga_hi:   [0,0,1,0, 0,0,0,0, 0,0,2,0, 0,0,2,0],
+        shaker_hi:  [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0],
+        tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { conga_hi: [0,0,1,0, 0,0,0,1, 0,0,2,0, 0,0,2,1] },
+        4: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,1,0] }
+      }, 4),
+
+      // F1-02: Pop 16-Beat — Crisp 16th Shaker + Tambourine + Conga groove + Bar 4 fill
+      fac_f1_02: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,2,0, 0,0,2,0, 0,0,2,0],
         conga_hi_m: [0,0,1,0, 3,0,0,1, 0,0,1,0, 3,0,0,1],
         conga_hi:   [0,0,0,2, 0,0,0,0, 0,0,0,2, 0,0,2,0],
-        bongo_hi:   [2,1,2,1, 2,1,2,1, 2,1,2,1, 2,1,3,1],
-        bongo_lo:   [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,2,0]
-      }),
-      // F1-03: Slow Ballad
-      fac_f1_03: makeGroove({
+        shaker_hi:  [2,1,2,1, 2,1,2,1, 2,1,2,1, 2,1,2,1],
+        tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { conga_hi: [0,0,0,2, 0,0,0,0, 0,0,0,2, 0,1,2,1] },
+        4: { conga_hi: [0,0,0,2, 0,0,0,0, 0,2,0,2, 2,0,3,2], conga_lo: [3,0,0,0, 0,0,2,0, 2,0,2,0, 0,0,3,0] }
+      }, 4),
+
+      // F1-03: Slow Ballad — Soft Shaker Low + gentle Conga + subtle Tambourine swell on Bar 4
+      fac_f1_03: makePhraseGroove({
         conga_lo:   [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,1,0],
         conga_hi_m: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0],
         conga_hi:   [0,0,0,0, 0,0,1,0, 0,0,0,0, 0,0,2,0],
-        bongo_hi:   [1,0,0,0, 1,0,1,0, 1,0,0,0, 1,0,1,0],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1]
-      }),
-      // F1-04: Acoustic Unplugged (Cajon-style Conga/Bongo)
-      fac_f1_04: makeGroove({
+        shaker_lo:  [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
+      }, {
+        2: { conga_hi: [0,0,0,0, 0,0,1,0, 0,0,0,1, 0,0,2,0] },
+        4: { conga_hi: [0,0,0,0, 0,0,1,0, 0,0,1,0, 0,1,2,1], tambourine: [0,0,0,0, 0,0,0,0, 0,0,0,0, 1,0,0,0] }
+      }, 4),
+
+      // F1-04: Acoustic Unplugged (Cajon-feel Conga + Soft Shaker + Bar 4 pickup)
+      fac_f1_04: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,0,2, 0,0,2,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
         conga_hi:   [0,0,1,0, 0,0,2,0, 0,0,0,1, 0,0,2,0],
-        bongo_hi_m: [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
-      }),
-      // F1-05: Funk Groove
-      fac_f1_05: makeGroove({
+        shaker_lo:  [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0]
+      }, {
+        2: { conga_lo: [3,0,0,0, 0,0,0,2, 0,0,2,0, 0,0,1,0] },
+        4: { conga_hi: [0,0,1,0, 0,0,2,0, 0,0,2,1, 2,0,3,2], conga_lo: [3,0,0,0, 0,0,0,2, 2,0,2,0, 0,0,0,0] }
+      }, 4),
+
+      // F1-05: Funk Groove — Syncopated Conga + 16th Shaker + Claps backbeat + Cowbell accent
+      fac_f1_05: makePhraseGroove({
         conga_lo:   [3,0,0,2, 0,0,0,0, 0,0,3,0, 0,0,0,2],
         conga_hi_m: [0,0,2,0, 3,0,0,2, 0,0,0,2, 3,0,0,0],
         conga_hi:   [0,0,0,0, 0,0,2,0, 0,2,0,0, 0,0,3,2],
-        bongo_hi:   [2,0,1,2, 0,1,2,0, 2,0,1,2, 0,1,2,0],
-        cowbell:    [2,0,0,0, 0,0,2,0, 0,0,0,2, 0,0,2,0]
-      }),
-      // F1-06: Disco 4-on-the-Floor
-      fac_f1_06: makeGroove({
-        conga_lo:   [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,0,0],
+        shaker_hi:  [2,1,2,1, 2,1,2,1, 2,1,2,1, 2,1,2,1],
+        claps:      [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
+        cowbell_1:  [2,0,0,0, 0,0,2,0, 0,0,0,2, 0,0,0,0]
+      }, {
+        2: { cowbell_1: [2,0,0,0, 0,0,2,0, 0,0,0,2, 0,0,2,0] },
+        4: { conga_hi: [0,0,0,0, 0,0,2,0, 0,2,2,0, 2,1,3,3], claps: [0,0,0,0, 2,0,0,0, 0,0,0,0, 3,0,2,0] }
+      }, 4),
+
+      // F1-06: Disco 4-on-the-Floor — Driving Tambourine + Claps 2&4 + Conga + Cowbell
+      fac_f1_06: makePhraseGroove({
+        conga_lo:   [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,0,0],
         conga_hi:   [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,3,2],
-        conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
-        bongo_hi:   [1,0,2,0, 1,0,2,0, 1,0,2,0, 1,0,2,0],
-        cowbell:    [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,2,0]
-      }),
-      // F1-07: Rock Cowbell
-      fac_f1_07: makeGroove({
+        tambourine: [1,0,2,0, 2,0,2,0, 1,0,2,0, 2,0,2,0],
+        claps:      [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        cowbell_1:  [2,0,0,0, 2,0,0,0, 2,0,0,0, 2,0,0,0]
+      }, {
+        2: { cowbell_1: [2,0,0,0, 2,0,0,0, 2,0,0,0, 2,0,2,0] },
+        4: { conga_hi: [0,0,2,0, 0,0,2,0, 0,0,2,2, 2,0,3,2], claps: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,2,0] }
+      }, 4),
+
+      // F1-07: Rock Cowbell — Quarter Cowbell + Tambourine + driving Conga + Bar 4 fill
+      fac_f1_07: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,0,0, 3,0,2,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
         conga_hi:   [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,2,2],
-        cowbell:    [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,2,0]
-      }),
-      // F1-08: Soul / R&B
-      fac_f1_08: makeGroove({
+        cowbell_1:  [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,0,0],
+        tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { cowbell_1: [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,2,0] },
+        4: { conga_hi: [0,0,0,0, 0,0,2,0, 0,0,2,0, 2,2,3,3], cowbell_1: [3,0,0,0, 3,0,0,0, 3,0,2,0, 3,0,3,0] }
+      }, 4),
+
+      // F1-08: Soul / R&B — Laid-back Shaker + Claps/Tambourine 2&4 + Conga pocket
+      fac_f1_08: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,2,0, 0,0,2,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,1],
         conga_hi:   [0,0,1,0, 0,0,0,1, 0,0,0,2, 0,0,2,0],
-        bongo_hi:   [1,0,0,1, 0,0,2,0, 1,0,0,1, 0,0,2,1],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0]
-      }),
-      // F1-09: Motown Groove
-      fac_f1_09: makeGroove({
+        shaker_lo:  [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0],
+        claps:      [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { conga_hi: [0,0,1,0, 0,0,0,1, 0,0,1,2, 0,0,2,1] },
+        4: { conga_hi: [0,0,1,0, 0,0,0,1, 0,0,2,0, 0,2,3,2], tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,1,0] }
+      }, 4),
+
+      // F1-09: Motown Groove — Classic 4-on-floor Tambourine + Claps 2&4 + Conga
+      fac_f1_09: makePhraseGroove({
         conga_lo:   [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,2,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        bongo_hi:   [2,0,2,0, 2,0,2,0, 2,0,2,0, 2,0,2,0],
-        cowbell:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
-      }),
-      // F1-10: Country Train
-      fac_f1_10: makeGroove({
+        tambourine: [2,0,2,0, 3,0,2,0, 2,0,2,0, 3,0,2,0],
+        claps:      [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { tambourine: [2,0,2,0, 3,0,2,0, 2,0,2,0, 3,0,2,1] },
+        4: { conga_hi: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], tambourine: [2,0,2,0, 3,0,2,0, 2,0,2,0, 3,0,3,0] }
+      }, 4),
+
+      // F1-10: Country Train — Brisk 16th Train Shaker + Tambourine backbeat + Conga 1&3
+      fac_f1_10: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        bongo_hi_m: [1,1,2,1, 3,1,2,1, 1,1,2,1, 3,1,2,1],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0]
-      }),
-      // F1-11: Shuffle / Blues
-      fac_f1_11: makeGroove({
+        shaker_hi:  [1,1,2,1, 3,1,2,1, 1,1,2,1, 3,1,2,1],
+        tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { conga_lo: [3,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,1,0] },
+        4: { conga_hi: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,2,2], tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 3,0,2,0] }
+      }, 4),
+
+      // F1-11: Shuffle / Blues — Bouncy shuffle feel + Tambourine + Conga + Bar 4 turnaround
+      fac_f1_11: makePhraseGroove({
         conga_lo:   [3,0,0,2, 0,0,0,0, 3,0,0,2, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 3,0,0,2, 0,0,0,0, 3,0,0,2],
-        bongo_hi:   [2,0,0,1, 2,0,0,1, 2,0,0,1, 2,0,0,1],
-        cowbell:    [2,0,0,0, 2,0,0,1, 2,0,0,0, 2,0,0,1]
-      }),
-      // F1-12: Jazz / Swing
-      fac_f1_12: makeGroove({
+        shaker_lo:  [2,0,0,1, 2,0,0,1, 2,0,0,1, 2,0,0,1],
+        tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { conga_lo: [3,0,0,2, 0,0,0,0, 3,0,0,2, 0,0,0,1] },
+        4: { conga_hi: [0,0,0,0, 0,0,0,0, 0,0,0,2, 2,0,0,3], tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,2] }
+      }, 4),
+
+      // F1-12: Jazz / Swing — Feather Shaker ride pattern + gentle Conga comping + Bar 4 response
+      fac_f1_12: makePhraseGroove({
         conga_lo:   [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
-        bongo_hi:   [2,0,0,0, 2,0,0,2, 2,0,0,0, 2,0,0,2],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,1, 0,0,2,0]
-      }),
+        shaker_hi:  [2,0,0,0, 2,0,0,2, 2,0,0,0, 2,0,0,2],
+        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,1, 0,0,0,0]
+      }, {
+        2: { bongo_hi: [0,0,0,0, 0,0,0,1, 0,0,0,0, 0,0,2,0] },
+        4: { bongo_hi: [0,0,0,0, 0,0,0,2, 0,0,1,0, 0,0,2,2], bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,2, 0,0,0,0] }
+      }, 4),
 
-      // --- BANK F2: LATIN / BALLROOM / CARIBBEAN ---
-      // F2-01: Cha Cha Cha
-      fac_f2_01: makeGroove({
+      // --- BANK F2: LATIN / BALLROOM / CARIBBEAN (4-bar phrasing, international instruments ONLY) ---
+      // F2-01: Cha Cha Cha — Authentic Guiro + Conga Tumbao + Cowbell + Timbale rim fill
+      fac_f2_01: makePhraseGroove({
         conga_hi:   [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,3,2],
         conga_hi_m: [2,0,0,0, 2,0,0,0, 2,0,0,0, 2,0,0,0],
         conga_lo:   [0,0,0,0, 0,0,3,0, 0,0,0,0, 3,0,2,0],
-        bongo_hi:   [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,3,0],
-        bongo_lo:   [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,2,1],
-        cowbell:    [3,0,0,0, 2,0,1,0, 3,0,0,0, 2,0,2,0]
-      }),
-      // F2-02: Beguine
-      fac_f2_02: makeGroove({
+        guiro_1:    [2,0,0,0, 2,0,1,0, 2,0,0,0, 2,0,1,0],
+        guiro_2:    [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,0],
+        cowbell_1:  [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,0,0]
+      }, {
+        2: { cowbell_1: [3,0,0,0, 2,0,1,0, 3,0,0,0, 2,0,2,0] },
+        4: { timb14r: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], cowbell_1: [3,0,0,0, 2,0,0,0, 3,0,0,0, 3,0,2,0] }
+      }, 4),
+
+      // F2-02: Beguine — Smooth Conga + Bongo + Shaker + soft Cowbell
+      fac_f2_02: makePhraseGroove({
         conga_lo:   [3,0,0,2, 0,0,2,0, 0,0,2,0, 3,0,0,0],
         conga_hi:   [0,0,0,0, 2,0,0,0, 0,0,0,0, 0,0,2,0],
         conga_hi_m: [0,0,1,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
         bongo_hi:   [2,0,0,2, 0,0,2,0, 0,0,2,0, 2,0,1,0],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,2,0],
-        cowbell:    [2,0,0,2, 0,0,2,0, 0,0,2,0, 2,0,0,0]
-      }),
-      // F2-03: Rumba
-      fac_f2_03: makeGroove({
+        shaker_lo:  [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0],
+        cowbell_2:  [2,0,0,2, 0,0,2,0, 0,0,2,0, 2,0,0,0]
+      }, {
+        2: { bongo_lo: [0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,2,0] },
+        4: { bongo_hi: [2,0,0,2, 0,0,2,0, 0,0,2,0, 2,1,3,2], bongo_lo: [0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,2,0] }
+      }, 4),
+
+      // F2-03: Rumba — Gentle Conga + Bongo Martillo + soft Shaker
+      fac_f2_03: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,2,0, 0,0,0,0, 2,0,2,0],
         conga_hi:   [0,0,0,2, 0,0,0,0, 2,0,0,0, 0,0,0,0],
         conga_hi_m: [0,0,1,0, 2,0,0,0, 0,0,1,0, 0,0,0,0],
         bongo_hi:   [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0]
-      }),
-      // F2-04: Bolero
-      fac_f2_04: makeGroove({
+        shaker_lo:  [1,0,0,0, 1,0,1,0, 1,0,0,0, 1,0,1,0]
+      }, {
+        2: { bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0] },
+        4: { bongo_hi: [2,0,1,0, 2,0,1,0, 2,0,2,0, 2,1,3,1], bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,2,0] }
+      }, 4),
+
+      // F2-04: Bolero — Romantic Bongo Martillo + Guiro + soft Conga
+      fac_f2_04: makePhraseGroove({
         conga_lo:   [2,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,0,0],
         conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 0,0,1,0],
         bongo_hi:   [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,2,1],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0],
-        cowbell:    [1,0,0,0, 0,0,1,0, 0,0,1,0, 0,0,0,0]
-      }),
-      // F2-05: Bossa Nova — gentle surdo 2-feel + bossa clave on bongo + ganza eighths
-      fac_f2_05: makeGroove({
+        guiro_1:    [1,0,0,0, 0,0,1,0, 1,0,0,0, 0,0,1,0]
+      }, {
+        2: { bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0] },
+        4: { bongo_hi: [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,1,2,2], bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,2,0] }
+      }, 4),
+
+      // F2-05: Bossa Nova — Surdo 2-feel + Bossa Clave + Ganza Shaker eighths + 4-bar nuance
+      fac_f2_05: makePhraseGroove({
         conga_lo:   [2,0,0,0, 0,0,1,0, 2,0,0,0, 0,0,1,0],
         bongo_hi:   [3,0,0,2, 0,0,2,0, 0,0,2,0, 0,2,0,0],
         bongo_lo:   [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0],
         shaker_hi:  [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0]
-      }),
-      // F2-06: Samba
-      fac_f2_06: makeGroove({
+      }, {
+        2: { bongo_hi: [3,0,0,2, 0,0,2,0, 0,0,2,0, 0,0,2,0] },
+        4: { bongo_hi: [3,0,0,2, 0,0,2,0, 0,0,2,0, 0,2,1,0], conga_lo: [2,0,0,0, 0,0,1,0, 2,0,0,0, 0,0,2,0] }
+      }, 4),
+
+      // F2-06: Samba — Authentic Surdo 2&4 + Ganza 16th Shaker + Partido Alto Cowbell + Tambourine
+      fac_f2_06: makePhraseGroove({
         conga_lo:   [2,0,0,2, 3,0,0,2, 2,0,0,2, 3,0,0,2],
         conga_hi:   [0,0,2,0, 0,1,2,0, 0,0,2,0, 0,1,3,0],
-        bongo_hi:   [2,1,1,2, 2,1,1,2, 2,1,1,2, 2,1,1,2],
-        bongo_lo:   [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,2,0],
-        cowbell:    [3,0,0,2, 0,0,2,0, 0,2,0,0, 2,0,2,0]
-      }),
-      // F2-07: Salsa Tumbao
-      fac_f2_07: makeGroove({
+        shaker_hi:  [2,1,1,2, 2,1,1,2, 2,1,1,2, 2,1,1,2],
+        cowbell_1:  [3,0,0,2, 0,0,2,0, 0,2,0,0, 2,0,2,0]
+      }, {
+        2: { tambourine: [0,0,1,0, 2,0,0,1, 0,0,1,0, 2,0,0,1] },
+        4: { conga_hi: [0,0,2,0, 0,1,2,0, 0,2,2,0, 2,1,3,2], cowbell_1: [3,0,0,2, 0,0,2,0, 0,2,0,0, 3,0,3,0] }
+      }, 4),
+
+      // F2-07: Salsa Tumbao — Conga Tumbao + Mambo Cowbell + Timbale Cascara & Bar 4 Abanico
+      fac_f2_07: makePhraseGroove({
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
         conga_hi:   [1,0,2,0, 0,0,2,0, 1,0,2,0, 0,0,3,2],
         conga_lo:   [0,0,0,0, 0,0,3,0, 0,0,0,0, 0,0,3,0],
-        bongo_hi:   [2,0,1,0, 2,0,2,0, 2,0,1,0, 2,0,2,0],
-        cowbell:    [3,0,0,2, 2,0,2,0, 3,0,2,0, 2,0,2,0]
-      }),
-      // F2-08: Mambo
-      fac_f2_08: makeGroove({
+        timb14r:    [2,0,1,0, 2,0,2,0, 2,0,1,0, 2,0,2,0],
+        cowbell_2:  [3,0,0,2, 2,0,2,0, 3,0,2,0, 2,0,2,0]
+      }, {
+        2: { timb15o: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0] },
+        4: { timb14o: [0,0,0,0, 0,0,0,0, 0,0,2,0, 3,0,3,2], timb15o: [0,0,0,0, 0,0,0,0, 0,0,0,2, 0,2,0,0] }
+      }, 4),
+
+      // F2-08: Mambo — Hot Mambo Bell + Conga Tumbao + Timbale accents
+      fac_f2_08: makePhraseGroove({
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
         conga_hi:   [0,0,2,0, 0,0,3,2, 0,0,2,0, 0,0,3,2],
         conga_lo:   [0,0,0,0, 0,0,3,0, 0,0,0,0, 0,0,3,0],
-        cowbell:    [3,0,2,0, 2,0,3,0, 2,0,2,0, 3,0,2,0]
-      }),
-      // F2-09: Merengue
-      fac_f2_09: makeGroove({
+        cowbell_2:  [3,0,2,0, 2,0,3,0, 2,0,2,0, 3,0,2,0],
+        timb14r:    [2,0,0,0, 2,0,0,0, 2,0,0,0, 2,0,0,0]
+      }, {
+        2: { timb15r: [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,2,0] },
+        4: { timb14o: [0,0,0,0, 0,0,0,0, 2,0,2,0, 3,2,3,2], timb15o: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,3,0] }
+      }, 4),
+
+      // F2-09: Merengue — Driving Tambora-style Conga + Guira (Guiro) + Quarter Cowbell
+      fac_f2_09: makePhraseGroove({
         conga_lo:   [3,0,0,0, 2,0,2,0, 3,0,0,0, 2,0,2,0],
         conga_hi:   [0,0,2,0, 0,0,3,0, 0,0,2,0, 0,0,3,2],
-        bongo_hi:   [2,0,2,0, 2,0,2,0, 2,0,2,0, 2,0,2,0],
-        cowbell:    [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,0,0]
-      }),
-      // F2-10: Cumbia
-      fac_f2_10: makeGroove({
+        guiro_1:    [2,0,2,0, 2,0,2,0, 2,0,2,0, 2,0,2,0],
+        cowbell_1:  [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,0,0]
+      }, {
+        2: { guiro_2: [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,2,0] },
+        4: { conga_hi: [0,0,2,0, 0,0,3,0, 0,2,2,0, 3,0,3,2], timb14o: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,3,0] }
+      }, 4),
+
+      // F2-10: Cumbia — Authentic Guiro scrape + Conga 2&4 + Cowbell
+      fac_f2_10: makePhraseGroove({
         conga_lo:   [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
         conga_hi:   [0,0,2,2, 0,0,0,0, 0,0,2,2, 0,0,0,0],
         conga_hi_m: [2,0,0,0, 0,0,2,0, 2,0,0,0, 0,0,2,0],
-        bongo_hi_m: [2,0,1,2, 2,0,1,2, 2,0,1,2, 2,0,1,2],
-        cowbell:    [2,0,0,0, 0,0,2,0, 2,0,0,0, 0,0,2,0]
-      }),
-      // F2-11: Reggae One-Drop
-      fac_f2_11: makeGroove({
+        guiro_1:    [2,0,1,2, 2,0,1,2, 2,0,1,2, 2,0,1,2],
+        cowbell_1:  [2,0,0,0, 0,0,2,0, 2,0,0,0, 0,0,2,0]
+      }, {
+        2: { guiro_2: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,0] },
+        4: { conga_hi: [0,0,2,2, 0,0,0,0, 0,0,2,2, 2,0,3,2] }
+      }, 4),
+
+      // F2-11: Reggae One-Drop — Beat 3 One-Drop + Skank Shaker + Rimshot + Bar 4 Dub fill
+      fac_f2_11: makePhraseGroove({
         conga_lo:   [0,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
-        bongo_hi:   [1,0,2,0, 1,0,2,0, 1,0,2,0, 1,0,2,0],
+        shaker_hi:  [1,0,2,0, 1,0,2,0, 1,0,2,0, 1,0,2,0],
         bongo_lo:   [0,0,0,0, 0,0,0,0, 2,0,0,1, 0,0,0,0],
-        cowbell:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
-      }),
-      // F2-12: Reggaeton / Dembow
-      fac_f2_12: makeGroove({
+        timb14r:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { bongo_hi: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,1] },
+        4: { bongo_hi: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], conga_lo: [0,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,2,0] }
+      }, 4),
+
+      // F2-12: Reggaeton / Dembow — Classic 3+3+2 Dembow + Claps + Shaker + Bar 4 build
+      fac_f2_12: makePhraseGroove({
         conga_lo:   [3,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,0,0],
         conga_hi_m: [0,0,0,3, 0,0,3,0, 0,0,0,3, 0,0,3,0],
-        bongo_hi:   [0,0,0,2, 0,0,2,0, 0,0,0,2, 0,0,2,1],
-        cowbell:    [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0]
-      }),
+        claps:      [0,0,0,2, 0,0,2,0, 0,0,0,2, 0,0,2,0],
+        shaker_hi:  [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
+      }, {
+        2: { bongo_hi: [0,0,0,2, 0,0,2,0, 0,0,0,2, 0,0,2,1] },
+        4: { conga_hi_m: [0,0,0,3, 0,0,3,0, 0,0,0,3, 2,2,3,2], claps: [0,0,0,2, 0,0,2,0, 0,0,0,2, 2,0,3,0] }
+      }, 4),
 
-      // --- BANK F3: THAI / LUK THUNG / ISAN ---
-      // F3-01: สามช่า (Sam Cha) — ตึ๊ง-ป๊ะ-ตึ๊ง-ตึ๊ง-ป๊ะ + ฉิ่ง-ฉับ + ฉาบยกจังหวะ &
-      fac_f3_01: makeGroove({
-        conga_lo:   [3,0,0,0, 0,0,3,0, 2,0,0,0, 0,0,3,0],
-        conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,2],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0]
-      }),
-      // F3-02: รำวง (Ramwong) — โท่น-ป๊ะ-โท่น-โท่น | ติง-ป๊ะ-โท่น-โท่น + ฉิ่ง-ฉับมาตรฐาน
-      fac_f3_02: makeGroove({
-        conga_lo:   [3,0,0,0, 2,0,3,0, 0,0,0,0, 3,0,3,0],
-        conga_hi_m: [0,0,2,0, 0,0,0,0, 0,0,3,0, 0,0,0,0],
-        conga_hi:   [0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0]
-      }),
-      // F3-03: ลูกทุ่ง (Luk Thung) — คองก้าลูกทุ่งมาตรฐาน + ฉิ่ง-ฉับลงจังหวะ 1-2-3-4
-      fac_f3_03: makeGroove({
-        conga_lo:   [3,0,0,0, 0,0,2,0, 3,0,0,0, 0,0,3,0],
-        conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,2],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,1,0, 0,0,1,0, 0,0,1,0, 0,0,1,0]
-      }),
-      // F3-04: อีสาน / หมอลำ (Isan / Mor Lam) — ลำเพลิน คองก้าเด้ง + ฉาบยกชัด + โหม่งลง 1
-      fac_f3_04: makeGroove({
-        conga_lo:   [3,0,0,0, 0,0,3,0, 3,0,0,0, 0,0,3,0],
-        conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,2,0,2],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,3,0, 0,0,2,0, 0,0,3,0, 0,0,3,0],
-        gong:       [3,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
-      }),
-      // F3-05: ลำซิ่ง / รถแห่ (Lam Sing) — กระชับมันส์ ฉาบยกแรง + คองก้าส่ง
-      fac_f3_05: makeGroove({
-        conga_lo:   [3,0,0,0, 2,0,3,0, 3,0,0,0, 2,0,3,0],
-        conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,3,0, 0,0,0,0, 0,0,3,0, 0,0,2,2],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,3,0, 0,0,3,0, 0,0,3,0, 0,0,3,0]
-      }),
-      // F3-06: กันตรึม (Kantrum) — อีสานใต้เด้งจังหวะยก + ฉิ่ง-ฉับ-ฉาบ
-      fac_f3_06: makeGroove({
-        conga_lo:   [3,0,0,2, 0,0,3,0, 3,0,0,2, 0,0,3,0],
-        conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,2],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,3,0, 0,0,2,0, 0,0,3,0, 0,0,2,0]
-      }),
-      // F3-07: ตะลุง (Talung) — รำวงใต้ ฉิ่ง-ฉับลงจังหวะตรง + คองก้าเด้งตะลุง
-      fac_f3_07: makeGroove({
-        conga_lo:   [3,0,0,0, 0,0,3,0, 2,0,0,2, 0,0,3,0],
-        conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,2],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0]
-      }),
-      // F3-08: กลองยาว (Klong Yao) — บอม-ป๊ะ-เท่ง-ป๊ะ แห่กลองยาว + โหม่ง 1,3
-      fac_f3_08: makeGroove({
-        conga_lo:   [3,0,0,0, 3,0,2,0, 3,0,0,0, 3,0,2,0],
-        conga_hi_m: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,0],
-        conga_hi:   [0,0,0,2, 0,0,0,2, 0,0,0,2, 0,0,0,3],
-        ching:      [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        chab:       [0,0,3,0, 0,0,2,0, 0,0,3,0, 0,0,3,0],
-        gong:       [3,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0]
-      }),
-      // F3-09: หน้าทับ (Na Thap Song Mai) — ติง(1) - ฉิ่ง(2) - โท่น(3) - ฉับ/โหม่ง(4)
-      fac_f3_09: makeGroove({
-        conga_lo:   [2,0,0,0, 0,0,0,0, 3,0,0,0, 3,0,0,0],
-        conga_hi:   [0,0,0,0, 2,0,0,0, 0,0,2,0, 0,0,0,0],
-        conga_hi_m: [0,0,2,0, 0,0,0,0, 0,0,0,0, 0,0,2,0],
-        ching:      [0,0,0,0, 3,0,0,0, 0,0,0,0, 0,0,0,0],
-        chub:       [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0],
-        gong:       [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0]
-      }),
-      // F3-10: ชาโดว์ (Shadow 60s) — คองก้า + บองโก้ ชาโดว์มาตรฐาน
-      fac_f3_10: makeGroove({
+      // --- BANK F3: THAI / LUK THUNG / ISAN (Authentic 8-Bar Thai Phrasing with Real Thai Percussion) ---
+      // F3-01: สามช่า (Sam Cha) — ตุ้ม-ป๊ะ-ตุ้ม-ตุ้ม-ป๊ะ + ฉิ่ง(1,3)-ฉับ(2,4) + ฉาบเปิด/ปิดสลับ + ส่งห้อง 4 & 8
+      fac_f3_01: makePhraseGroove({
+        conga_lo:    [3,0,0,0, 0,0,3,0, 3,0,0,0, 0,0,3,0],
+        conga_hi_m:  [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        conga_hi:    [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,2],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_mo:    [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,0],
+        chaab_mc:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { chaab_mo: [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0] },
+        4: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], timb14o: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,3] },
+        6: { chaab_mo: [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0] },
+        8: { conga_hi: [0,0,2,0, 0,0,0,0, 2,0,2,0, 3,2,3,3], timb14o: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,3,3], chaab_mo: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,3,0] }
+      }, 8),
+
+      // F3-02: รำวง (Ramwong / รำโทน) — กลองสองหน้า/โทนแท้ ป๊ะ-โท่น-โท่น + ฉิ่ง(2)-ฉับ(4) อัตรา 2 ชั้น + โหม่งลง 4 (ไม่ตีฉาบรัว)
+      fac_f3_02: makePhraseGroove({
+        glong2_L:    [2,0,0,0, 0,0,3,0, 0,0,0,0, 3,0,2,0],
+        glong2_c:    [0,0,3,0, 0,0,0,0, 0,0,3,0, 0,0,0,0],
+        glong2_s:    [0,0,0,0, 2,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_open:  [0,0,0,0, 2,0,0,0, 0,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0],
+        khong_lg:    [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { glong2_s: [0,0,0,0, 2,0,0,0, 2,0,0,0, 0,0,1,0] },
+        4: { glong2_s: [0,0,0,0, 2,0,0,0, 2,0,0,0, 0,2,3,2], glong2_L: [2,0,0,0, 0,0,3,0, 0,0,0,0, 3,0,0,0] },
+        6: { glong2_L: [2,0,0,0, 0,0,3,0, 0,0,0,0, 3,0,2,0], glong2_s: [0,0,0,0, 2,0,0,0, 2,0,0,0, 0,0,2,0] },
+        8: { glong2_s: [0,0,0,0, 2,0,0,0, 2,0,2,0, 0,2,3,2], pomang_1: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0] }
+      }, 8),
+
+      // F3-03: ลูกทุ่ง (Luk Thung) — คองก้าลูกทุ่งมาตรฐาน + ฉิ่ง(1,3)-ฉับ(2,4) + ฉาบเปิด/ปิดนุ่มเฉพาะ 2&,4& + Shaker ประคอง
+      fac_f3_03: makePhraseGroove({
+        conga_lo:    [3,0,0,0, 0,0,2,0, 3,0,0,0, 0,0,2,0],
+        conga_hi_m:  [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        conga_hi:    [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,2],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_mo:    [0,0,0,0, 0,0,1,0, 0,0,0,0, 0,0,2,0],
+        chaab_mc:    [0,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0],
+        shaker_lo:   [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
+      }, {
+        2: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,1] },
+        4: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 2,0,3,2] },
+        6: { conga_lo: [3,0,0,0, 0,0,2,0, 3,0,0,0, 0,0,3,0] },
+        8: { conga_hi: [0,0,2,0, 0,0,0,0, 0,2,2,0, 2,1,3,2], chaab_mo: [0,0,0,0, 0,0,1,0, 0,0,0,0, 0,0,3,0] }
+      }, 8),
+
+      // F3-04: อีสาน / หมอลำ (Isan / Mor Lam ลำเพลิน) — คองก้าเด้งขัดจังหวะ + ฉาบกลางเปิด/ปิดยกชัด + โหม่งลง 1 + ส่งห้อง 4 & 8
+      fac_f3_04: makePhraseGroove({
+        conga_lo:    [3,0,0,0, 0,0,3,0, 3,0,0,0, 0,0,3,0],
+        conga_hi_m:  [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        conga_hi:    [0,0,2,0, 0,0,0,2, 0,0,2,0, 0,2,0,2],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_mo:    [0,0,3,0, 0,0,2,0, 0,0,3,0, 0,0,3,0],
+        chaab_mc:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
+        khong_lg:    [3,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]
+      }, {
+        2: { khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        4: { conga_hi: [0,0,2,0, 0,0,0,2, 0,0,2,2, 2,0,3,2], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        6: { khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        8: { conga_hi: [0,0,2,0, 0,0,0,2, 2,0,2,2, 3,2,3,3], timb14o: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,3,3], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] }
+      }, 8),
+
+      // F3-05: ลำซิ่ง / รถแห่ (Lam Sing) — ทุ้มย้ำ 4 จังหวะ + ฉาบใหญ่เปิด/ปิดยกแรง + Timbale ส่งมันส์ๆ ห้อง 4 & 8
+      fac_f3_05: makePhraseGroove({
+        conga_lo:    [3,0,0,0, 2,0,3,0, 3,0,0,0, 2,0,3,0],
+        conga_hi_m:  [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        conga_hi:    [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,2],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_lo:    [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,3,0],
+        chaab_lc:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { timb14r: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0] },
+        4: { timb14o: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,2,3,2], conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 2,0,3,2] },
+        6: { timb14r: [0,0,0,0, 0,0,0,0, 0,0,2,0, 0,0,2,0] },
+        8: { timb14o: [0,0,0,0, 0,0,0,0, 2,0,2,2, 3,2,3,3], timb15o: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,3,0], chaab_lo: [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,3,0] }
+      }, 8),
+
+      // F3-06: กันตรึม (Kantrum อีสานใต้) — กลองสองหน้า/กันตรึมกระตุก syncopated + ฉิ่ง-ฉับกระชับ + ฉาบขัด
+      fac_f3_06: makePhraseGroove({
+        glong2_L:    [3,0,0,2, 0,0,3,0, 3,0,0,2, 0,0,3,0],
+        glong2_c:    [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        glong2_s:    [0,0,2,0, 0,2,0,0, 0,0,2,0, 0,2,0,2],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_mo:    [0,0,3,0, 0,0,0,0, 0,0,3,0, 0,0,2,0],
+        chaab_mc:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { glong2_s: [0,0,2,0, 0,2,0,1, 0,0,2,0, 0,2,2,2] },
+        4: { glong2_s: [0,0,2,0, 0,2,0,0, 0,0,2,2, 2,2,3,2], conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 3,0,0,0] },
+        6: { glong2_s: [0,0,2,0, 0,2,0,1, 0,0,2,0, 0,2,2,2] },
+        8: { glong2_s: [0,0,2,0, 0,2,0,0, 2,2,2,0, 3,2,3,3], glong2_L: [3,0,0,2, 0,0,3,0, 3,0,0,0, 0,0,3,0] }
+      }, 8),
+
+      // F3-07: ตะลุง (Talung ภาคใต้) — ทับตะลุง เติบ-จะ-จะ-เติบ | เติบ-จะ-จะ-จะ + โหม่งคู่ทุ้ม-แหลม (khong_lg + khong_md) + ฉิ่ง-ฉับ
+      fac_f3_07: makePhraseGroove({
+        glong2_L:    [3,0,0,0, 0,0,3,0, 3,0,0,0, 0,0,0,0],
+        glong2_s:    [0,0,2,0, 2,0,0,0, 0,0,2,0, 2,0,2,0],
+        glong2_c:    [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0],
+        khong_lg:    [2,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+        khong_md:    [0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_mo:    [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,2,0]
+      }, {
+        2: { glong2_s: [0,0,2,0, 2,0,0,0, 0,0,2,0, 2,0,2,2] },
+        4: { glong2_s: [0,0,2,0, 2,0,0,0, 0,0,2,2, 2,2,3,2], khong_md: [0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0] },
+        6: { glong2_s: [0,0,2,0, 2,0,0,0, 0,0,2,0, 2,0,2,2] },
+        8: { glong2_s: [0,0,2,0, 2,0,0,0, 2,0,2,2, 3,2,3,2], chaab_mo: [0,0,0,0, 0,0,2,0, 0,0,2,0, 0,0,3,0] }
+      }, 8),
+
+      // F3-08: กลองยาว (Klong Yao) — แห่กลองยาว บ่อม(1)-เพิ่ง(2)-ป๊ะ(2&/3)-เพิ่ง(4) + โหม่ง 1,3 + ฉาบใหญ่เปิด-ปิด
+      fac_f3_08: makePhraseGroove({
+        glong2_L:    [3,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,2,0],
+        glong2_s:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
+        glong2_c:    [0,0,2,0, 0,0,2,0, 0,0,3,0, 0,0,0,0],
+        khong_lg:    [3,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_open:  [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        chaab_lo:    [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,0],
+        chaab_lc:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0]
+      }, {
+        2: { glong2_s: [0,0,0,0, 2,0,0,2, 0,0,0,0, 2,0,0,2] },
+        4: { glong2_s: [0,0,0,0, 2,0,0,0, 0,0,2,2, 2,2,3,2], glong2_L: [3,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,0,0] },
+        6: { glong2_s: [0,0,0,0, 2,0,0,2, 0,0,0,0, 2,0,0,2] },
+        8: { glong2_s: [0,0,0,0, 2,0,2,0, 2,0,2,2, 3,2,3,3], chaab_lo: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,3,0] }
+      }, 8),
+
+      // F3-09: หน้าทับสองไม้ (Na Thap Song Mai) — กลองสองหน้าแท้: (-- โจ๊ะ จ๊ะ)(ติง ติง - ติง) | (-- โจ๊ะ จ๊ะ)(ติง ติง - ทั่ม) + ฉิ่ง(2)-ฉับ(4)-โหม่ง(4)
+      fac_f3_09: makePhraseGroove({
+        glong2_c:    [0,0,2,2, 0,0,0,0, 0,0,2,2, 0,0,0,0],
+        glong2_s:    [0,0,0,0, 2,2,0,2, 0,0,0,0, 2,2,0,0],
+        glong2_L:    [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,3,0],
+        ching_open:  [0,0,0,0, 3,0,0,0, 0,0,0,0, 0,0,0,0],
+        ching_close: [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0],
+        khong_lg:    [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0]
+      }, {
+        1: { glong2_L: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0], glong2_s: [0,0,0,0, 2,2,0,2, 0,0,0,0, 2,2,2,0], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        3: { glong2_L: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0], glong2_s: [0,0,0,0, 2,2,0,2, 0,0,0,0, 2,2,2,0], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        5: { glong2_L: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0], glong2_s: [0,0,0,0, 2,2,0,2, 0,0,0,0, 2,2,2,0], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        7: { glong2_L: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0], glong2_s: [0,0,0,0, 2,2,0,2, 0,0,0,0, 2,2,2,0], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] },
+        8: { pomang_1: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0], pomang_2: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,2], khong_lg: [0,0,0,0, 0,0,0,0, 0,0,0,0, 3,0,0,0] }
+      }, 8),
+
+      // F3-10: ชาโดว์ (Shadow 60s) — วงชาโดว์ยุค 60s คองก้า + แทมบูรีน + Shaker โยก 8th + ส่งห้อง 4 & 8
+      fac_f3_10: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,3,0, 3,0,0,0, 0,0,2,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        bongo_hi:   [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,2,0]
-      }),
-      // F3-11: ลูกกรุง (Luk Krung) — สโลว์/บีกินลูกกรุงนุ่มนวล
-      fac_f3_11: makeGroove({
+        tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
+        shaker_hi:  [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0]
+      }, {
+        2: { bongo_hi: [0,0,0,0, 0,0,0,0, 0,0,1,0, 0,0,2,0] },
+        4: { bongo_hi: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,3,2] },
+        6: { bongo_hi: [0,0,0,0, 0,0,0,0, 0,0,1,0, 0,0,2,0] },
+        8: { conga_hi: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,2,3,2], tambourine: [0,0,0,0, 2,0,0,0, 0,0,0,0, 3,0,2,0] }
+      }, 8),
+
+      // F3-11: ลูกกรุง (Luk Krung) — สโลว์/บีกินลูกกรุงนุ่มนวล คองก้า + บองโก้ + Shaker Low + Guiro เบาๆ
+      fac_f3_11: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,2,0, 0,0,0,0, 2,0,0,0],
         conga_hi_m: [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,0],
         conga_hi:   [0,0,1,0, 0,0,0,0, 0,0,2,0, 0,0,2,0],
-        bongo_hi:   [2,0,0,0, 1,0,2,0, 1,0,2,0, 1,0,2,0]
-      }),
-      // F3-12: เพื่อชีวิต (Phuea Chiwit) — โฟล์กร็อกคองก้า + คาวเบลล์
-      fac_f3_12: makeGroove({
+        bongo_hi:   [2,0,0,0, 1,0,2,0, 1,0,2,0, 1,0,2,0],
+        shaker_lo:  [1,0,0,0, 1,0,1,0, 1,0,0,0, 1,0,1,0]
+      }, {
+        2: { guiro_1: [1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0] },
+        4: { bongo_hi: [2,0,0,0, 1,0,2,0, 1,0,2,0, 2,1,2,2], bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0] },
+        6: { guiro_1: [1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0] },
+        8: { bongo_hi: [2,0,0,0, 1,0,2,0, 2,0,2,1, 2,1,3,1], bongo_lo: [0,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,2,0] }
+      }, 8),
+
+      // F3-12: เพื่อชีวิต (Phuea Chiwit) — โฟล์กร็อก/สามช่าเพื่อชีวิต คองก้าแน่น + แทมบูรีน + คาวเบลล์ + ส่งห้อง 4 & 8
+      fac_f3_12: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,3,0, 3,0,0,0, 0,0,2,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
         conga_hi:   [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,0,2],
-        cowbell:    [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,0,0]
-      }),
+        tambourine: [1,0,1,0, 2,0,1,0, 1,0,1,0, 2,0,1,0],
+        cowbell_1:  [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,0,0]
+      }, {
+        2: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,2] },
+        4: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], cowbell_1: [3,0,0,0, 2,0,0,0, 3,0,0,0, 3,0,2,0] },
+        6: { conga_hi: [0,0,2,0, 0,0,0,0, 0,0,2,0, 0,0,2,2] },
+        8: { conga_hi: [0,0,2,0, 0,0,0,0, 2,0,2,0, 3,2,3,3], tambourine: [1,0,1,0, 2,0,1,0, 1,0,1,0, 3,0,3,0] }
+      }, 8),
 
-      // --- BANK F4: DANCE / GROOVE / UTILITY / LIVE FILLS ---
-      // F4-01: House / EDM Top-Loop
-      fac_f4_01: makeGroove({
+      // --- BANK F4: DANCE / GROOVE / UTILITY / LIVE FILLS (4-bar phrasing, international instruments ONLY) ---
+      // F4-01: House / EDM Top-Loop — 16th Shaker + Claps 2&4 + syncopated Conga + Offbeat Cowbell
+      fac_f4_01: makePhraseGroove({
         conga_lo:   [0,0,0,2, 0,0,2,0, 0,0,0,2, 0,0,3,0],
         conga_hi:   [0,0,2,0, 0,0,0,2, 0,0,2,0, 0,2,0,2],
-        bongo_hi:   [1,0,2,1, 0,1,2,0, 1,0,2,1, 0,1,3,1],
-        cowbell:    [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0]
-      }),
-      // F4-02: Afrobeat
-      fac_f4_02: makeGroove({
+        shaker_hi:  [1,1,2,1, 1,1,2,1, 1,1,2,1, 1,1,2,1],
+        claps:      [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        cowbell_1:  [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0]
+      }, {
+        2: { tambourine: [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,2,0] },
+        4: { claps: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,2,2], conga_hi: [0,0,2,0, 0,0,0,2, 0,2,2,0, 2,2,3,2] }
+      }, 4),
+
+      // F4-02: Afrobeat — Interlocking Shaker + Cowbell + Conga + Bongo
+      fac_f4_02: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,2,0, 0,0,2,0, 0,0,3,0],
         conga_hi_m: [0,0,2,0, 2,0,0,0, 0,0,0,2, 2,0,0,0],
-        bongo_hi:   [2,0,0,2, 0,2,0,0, 2,0,0,2, 0,2,0,2],
-        cowbell:    [3,0,0,2, 0,0,2,0, 0,2,0,0, 2,0,2,0]
-      }),
-      // F4-03: Hip-Hop Pocket
-      fac_f4_03: makeGroove({
+        shaker_hi:  [2,0,1,0, 2,0,1,0, 2,0,1,0, 2,0,1,0],
+        cowbell_2:  [3,0,0,2, 0,0,2,0, 0,2,0,0, 2,0,2,0]
+      }, {
+        2: { bongo_hi: [0,0,0,2, 0,2,0,0, 0,0,0,2, 0,2,0,2] },
+        4: { conga_hi: [0,0,0,0, 0,0,0,0, 0,0,2,0, 2,0,3,2], cowbell_2: [3,0,0,2, 0,0,2,0, 0,2,0,0, 3,0,2,0] }
+      }, 4),
+
+      // F4-03: Hip-Hop Pocket — Boom-Bap Conga + Claps 2&4 + Crisp Shaker
+      fac_f4_03: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,0,2, 0,0,3,0, 0,0,0,0],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
-        bongo_hi_m: [1,0,2,0, 1,0,2,0, 1,0,2,0, 1,0,2,1],
-        bongo_lo:   [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,2,0]
-      }),
-      // F4-04: Trap / Modern R&B Top
-      fac_f4_04: makeGroove({
+        claps:      [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0],
+        shaker_hi:  [1,0,2,0, 1,0,2,0, 1,0,2,0, 1,0,2,1]
+      }, {
+        2: { conga_lo: [3,0,0,0, 0,0,0,2, 0,0,3,0, 0,0,1,0] },
+        4: { conga_lo: [3,0,0,0, 0,0,0,2, 0,0,3,0, 0,0,2,2], claps: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,2] }
+      }, 4),
+
+      // F4-04: Trap / Modern R&B Top — Sparse Conga + Crisp Claps + 16th Shaker roll on Bar 4
+      fac_f4_04: makePhraseGroove({
         conga_lo:   [3,0,0,0, 0,0,0,0, 0,0,2,0, 0,0,0,0],
-        bongo_hi:   [0,0,2,0, 0,1,0,2, 0,0,2,0, 0,1,2,1],
-        bongo_lo:   [0,0,0,0, 0,0,2,0, 0,0,0,0, 0,0,0,2],
-        cowbell:    [0,0,0,0, 2,0,0,0, 0,0,0,0, 2,0,0,1]
-      }),
-      // F4-05: Tribal Stage Percussion
-      fac_f4_05: makeGroove({
+        claps:      [0,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,0,0],
+        shaker_hi:  [2,0,1,0, 2,0,1,1, 2,0,1,0, 2,0,2,1],
+        bongo_hi:   [0,0,2,0, 0,1,0,2, 0,0,2,0, 0,1,2,0]
+      }, {
+        2: { shaker_hi: [2,0,1,0, 2,1,1,1, 2,0,1,0, 2,0,2,1] },
+        4: { shaker_hi: [2,0,1,0, 2,0,1,0, 2,1,2,1, 3,2,3,2], claps: [0,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,2,0] }
+      }, 4),
+
+      // F4-05: Tribal Stage Percussion — Deep Conga + Bongo + Timbale accents + Bar 4 climax
+      fac_f4_05: makePhraseGroove({
         conga_lo:   [3,0,2,0, 3,0,0,2, 3,0,2,0, 3,0,2,2],
         conga_hi:   [0,2,0,2, 0,2,3,0, 0,2,0,2, 0,2,3,2],
         bongo_hi:   [2,0,2,1, 2,0,2,1, 2,0,2,1, 2,1,3,2],
         bongo_lo:   [0,0,0,2, 0,0,2,0, 0,0,0,2, 0,0,2,0]
-      }),
-      // F4-06: 3-2 Son Clave Bell
-      fac_f4_06: makeGroove({
-        cowbell:    [3,0,0,3, 0,0,3,0, 0,0,3,0, 3,0,0,0],
-        bongo_hi_m: [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
-      }),
-      // F4-07: 2-3 Son Clave Bell
-      fac_f4_07: makeGroove({
-        cowbell:    [0,0,3,0, 3,0,0,0, 3,0,0,3, 0,0,3,0],
-        bongo_hi_m: [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
-      }),
-      // F4-08: Cowbell 4-Beat
-      fac_f4_08: makeGroove({
-        cowbell:    [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,0,0]
-      }),
-      // F4-09: Cowbell 8-Beat
-      fac_f4_09: makeGroove({
-        cowbell:    [3,0,1,0, 2,0,1,0, 3,0,1,0, 2,0,1,0]
-      }),
-      // F4-10: Standard Conga Tumbao (Universal Stage Groove)
-      fac_f4_10: makeGroove({
+      }, {
+        2: { shaker_hi: [2,0,2,0, 2,0,2,0, 2,0,2,0, 2,0,2,0] },
+        4: { timb14o: [0,0,0,0, 0,0,0,0, 2,0,2,0, 3,2,3,3], conga_lo: [3,0,2,0, 3,0,0,2, 3,0,2,0, 3,0,3,3] }
+      }, 4),
+
+      // F4-06: 3-2 Son Clave Bell — Pure 3-2 Clave + gentle Shaker pulse
+      fac_f4_06: makePhraseGroove({
+        cowbell_1:  [3,0,0,3, 0,0,3,0, 0,0,3,0, 3,0,0,0],
+        shaker_lo:  [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
+      }, {
+        4: { shaker_lo: [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,2,0] }
+      }, 4),
+
+      // F4-07: 2-3 Son Clave Bell — Pure 2-3 Clave + gentle Shaker pulse
+      fac_f4_07: makePhraseGroove({
+        cowbell_1:  [0,0,3,0, 3,0,0,0, 3,0,0,3, 0,0,3,0],
+        shaker_lo:  [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0]
+      }, {
+        4: { shaker_lo: [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,2,0] }
+      }, 4),
+
+      // F4-08: Cowbell 4-Beat — Clean Quarter Cowbell with Bar 4 pickup
+      fac_f4_08: makePhraseGroove({
+        cowbell_1:  [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,0,0]
+      }, {
+        4: { cowbell_1: [3,0,0,0, 2,0,0,0, 3,0,0,0, 2,0,2,0] }
+      }, 4),
+
+      // F4-09: Cowbell 8-Beat — Clean 8th Cowbell with Bar 4 accent
+      fac_f4_09: makePhraseGroove({
+        cowbell_1:  [3,0,1,0, 2,0,1,0, 3,0,1,0, 2,0,1,0]
+      }, {
+        4: { cowbell_1: [3,0,1,0, 2,0,1,0, 3,0,1,0, 2,0,2,0] }
+      }, 4),
+
+      // F4-10: Standard Conga Tumbao (Universal Stage Groove, 4-bar phrasing)
+      fac_f4_10: makePhraseGroove({
         conga_hi_m: [1,0,0,0, 3,0,0,0, 1,0,0,0, 3,0,0,0],
         conga_hi:   [0,0,2,0, 0,0,2,0, 0,0,2,0, 0,0,3,2],
         conga_lo:   [0,0,0,0, 0,0,3,0, 0,0,0,0, 0,0,3,0]
-      }),
-      // F4-11: Bongo Roll
-      fac_f4_11: makeGroove({
+      }, {
+        2: { conga_hi: [0,0,2,0, 0,0,2,0, 0,0,2,1, 0,0,3,2] },
+        4: { conga_hi: [0,0,2,0, 0,0,2,0, 0,2,2,0, 2,0,3,3], conga_lo: [0,0,0,0, 0,0,3,0, 0,0,0,0, 0,0,3,0] }
+      }, 4),
+
+      // F4-11: Bongo Roll — Expressive 4-bar Bongo Martillo & Solo Roll
+      fac_f4_11: makePhraseGroove({
         bongo_hi:   [3,1,2,1, 3,1,2,1, 3,1,2,1, 3,2,3,2],
         bongo_lo:   [0,0,0,2, 0,0,2,0, 0,0,0,2, 0,0,3,2],
         conga_lo:   [2,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0]
-      }),
-      // F4-12: Conga Solo
-      fac_f4_12: makeGroove({
+      }, {
+        2: { bongo_lo: [0,0,0,2, 0,0,2,0, 0,0,2,2, 0,0,3,2] },
+        4: { bongo_hi: [3,1,2,1, 3,2,3,2, 3,2,3,2, 3,3,3,3], bongo_lo: [0,0,0,2, 0,0,2,0, 2,0,2,0, 0,0,3,2] }
+      }, 4),
+
+      // F4-12: Conga Solo — Dynamic 4-bar Call-and-Response Conga Solo
+      fac_f4_12: makePhraseGroove({
         conga_lo:   [3,0,0,2, 0,0,3,0, 0,2,0,0, 3,0,2,0],
         conga_hi:   [0,2,3,0, 0,2,0,3, 2,0,3,2, 0,2,3,3],
         conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 0,0,0,0]
-      })
+      }, {
+        2: { conga_hi_m: [0,0,0,0, 3,0,0,0, 0,0,0,0, 3,0,0,0] },
+        4: { conga_lo: [3,0,0,2, 0,0,3,0, 3,0,2,0, 3,0,3,0], conga_hi: [0,2,3,0, 0,2,3,2, 0,2,3,2, 2,3,3,3] }
+      }, 4)
     });
+
+    // Record native bar length (4 bars for F1/F2/F4, 8 bars for F3 Thai)
+    Object.keys(groovePresets).forEach((k) => {
+      if (k.startsWith('fac_f3_')) factoryGrooveBars[k] = 8;
+      else if (k.startsWith('fac_')) factoryGrooveBars[k] = 4;
+      else factoryGrooveBars[k] = 4;
+    });
+
+    // IRON RULE GUARD: Strictly guarantee ZERO Thai instruments in ANY international groove (F1, F2, F4)
+    (function enforceNoThaiInInternationalGrooves() {
+      const thaiIds = Object.keys(PERC_CAT).filter((id) => PERC_CAT[id] === 'thai');
+      Object.keys(groovePresets).forEach((k) => {
+        if (/^fac_f[124]_/.test(k)) {
+          const g = groovePresets[k];
+          thaiIds.forEach((tid) => {
+            if (Array.isArray(g[tid]) && g[tid].some((v) => v > 0)) {
+              console.warn(`[IRON-RULE] Cleared Thai instrument "${tid}" from international groove "${k}"`);
+              g[tid] = Array(MAX_SEQ_STEPS).fill(0);
+            }
+          });
+        }
+      });
+    })();
 
     const factoryGroovePresets = JSON.parse(JSON.stringify(groovePresets));
 
@@ -2661,6 +3040,7 @@
       preloadedNextSong: null,
       queuedManualNextSong: null,
       sfxGain: 1.0,
+      sfxIemGain: 1.0,
       sfxRoute: 'L',
       sfxEditMode: false,
       sfxBank: 'A',
@@ -2840,6 +3220,7 @@
         nextCueBpm: state.nextCueBpm,
         nextCueTs: state.nextCueTs,
         sfxGain: state.sfxGain,
+        sfxIemGain: state.sfxIemGain,
         sfxRoute: state.sfxRoute,
         sfxFullLevel: state.sfxFullLevel,
         sfxBank: state.sfxBank,
@@ -2942,9 +3323,12 @@
     let pitchWorkletReady = false;
     let pitchWorkletPromise = null;
     let masterSafetyGain = null;
-    let masterOutGain = null;
-    let limiterComp = null;
-    let limiterCeilingGain = null;
+    let masterOutGainL = null;
+    let masterOutGainR = null;
+    let limiterCompL = null;
+    let limiterCompR = null;
+    let limiterCeilingGainL = null;
+    let limiterCeilingGainR = null;
     let masterAnalyser = null;
     let masterAnalyserL = null;
     let masterAnalyserR = null;
@@ -3388,7 +3772,8 @@
 
       if (!state.dataBuffer) {
         elapsedTimeLabel.textContent = 'ELAPSED 00:00.0';
-        remainTimeLabel.textContent = 'REM -00:00.0';
+        remainTimeLabel.textContent = '-00:00.0';
+        remainTimeLabel.classList.remove('is-warn', 'is-urgent');
         if (trimInEl) trimInEl.textContent = '00:00.0';
         if (trimOutEl) trimOutEl.textContent = '00:00.0';
         drawWaveformCanvas();
@@ -3404,7 +3789,9 @@
       const remaining = Math.max(0, totalPlayableSec - elapsed);
 
       elapsedTimeLabel.textContent = `ELAPSED ${formatClockTime(elapsed)}`;
-      remainTimeLabel.textContent = `REM -${formatClockTime(remaining)}`;
+      remainTimeLabel.textContent = `-${formatClockTime(remaining)}`;
+      remainTimeLabel.classList.toggle('is-urgent', state.isDataPlaying && remaining <= 10);
+      remainTimeLabel.classList.toggle('is-warn', state.isDataPlaying && remaining > 10 && remaining <= 30);
       if (trimInEl) trimInEl.textContent = formatClockTime(startSec);
       if (trimOutEl) trimOutEl.textContent = formatClockTime(endSec);
       drawWaveformCanvas();
@@ -3537,43 +3924,60 @@
         };
         limiterL = makeMonoBus();
         limiterR = makeMonoBus();
+        const initMasterGain = Number.isFinite(state.masterOutGain) ? Math.max(0, Math.min(2.0, state.masterOutGain)) : 1;
+        masterOutGainL = makeMonoGain();
+        masterOutGainR = makeMonoGain();
+        masterOutGainL.gain.setValueAtTime(initMasterGain, audioCtx.currentTime);
+        masterOutGainR.gain.setValueAtTime(initMasterGain, audioCtx.currentTime);
+        const makeMasterLimiterComp = () => {
+          const comp = audioCtx.createDynamicsCompressor();
+          comp.channelCount = 1;
+          comp.channelCountMode = 'explicit';
+          comp.channelInterpretation = 'speakers';
+          comp.threshold.value = 0;
+          comp.knee.value = 0;
+          comp.ratio.value = 20;
+          comp.attack.value = 0.002;
+          comp.release.value = 0.08;
+          return comp;
+        };
+        limiterCompL = makeMasterLimiterComp();
+        limiterCompR = makeMasterLimiterComp();
+        limiterCeilingGainL = makeMonoGain();
+        limiterCeilingGainR = makeMonoGain();
+        limiterCeilingGainL.gain.value = 1;
+        limiterCeilingGainR.gain.value = 1;
         mergerNode = audioCtx.createChannelMerger(2);
-        limiterL.connect(mergerNode, 0, 0);
-        limiterR.connect(mergerNode, 0, 1);
-        masterOutGain = audioCtx.createGain();
-        masterOutGain.gain.setValueAtTime(Number.isFinite(state.masterOutGain) ? state.masterOutGain : 1, audioCtx.currentTime);
-        mergerNode.connect(masterOutGain);
-        limiterComp = audioCtx.createDynamicsCompressor();
-        limiterComp.knee.value = 0;
-        limiterComp.ratio.value = 20;
-        limiterComp.attack.value = 0.002;
-        limiterComp.release.value = 0.08;
-        limiterCeilingGain = audioCtx.createGain();
-        limiterCeilingGain.gain.value = 1;
-        masterOutGain.connect(limiterComp);
-        limiterComp.connect(limiterCeilingGain);
-        limiterCeilingGain.connect(masterSafetyGain);
+        // True Dual-Mono Master Limiters: L and R compress independently before stereo merge
+        limiterL.connect(masterOutGainL);
+        masterOutGainL.connect(limiterCompL);
+        limiterCompL.connect(limiterCeilingGainL);
+        limiterCeilingGainL.connect(mergerNode, 0, 0);
+        limiterR.connect(masterOutGainR);
+        masterOutGainR.connect(limiterCompR);
+        limiterCompR.connect(limiterCeilingGainR);
+        limiterCeilingGainR.connect(mergerNode, 0, 1);
+        mergerNode.connect(masterSafetyGain);
         applyLimiterSettings();
         masterAnalyser = audioCtx.createAnalyser();
         masterAnalyser.fftSize = 1024;
         masterAnalyser.smoothingTimeConstant = 0.7;
-        masterOutGain.connect(masterAnalyser);
-        // Separate per-side analysers for the MAIN OUT VU meters. Using one analyser for both
-        // meters made the left (FOH) meter jump whenever only the click side had signal.
+        mergerNode.connect(masterAnalyser);
+        // Separate per-side analysers for the MAIN OUT VU meters (post-fader, post-limiter).
         masterAnalyserL = audioCtx.createAnalyser();
         masterAnalyserL.fftSize = 1024;
         masterAnalyserL.smoothingTimeConstant = 0.7;
-        limiterL.connect(masterAnalyserL);
+        limiterCeilingGainL.connect(masterAnalyserL);
         masterAnalyserR = audioCtx.createAnalyser();
         masterAnalyserR.fftSize = 1024;
         masterAnalyserR.smoothingTimeConstant = 0.7;
-        limiterR.connect(masterAnalyserR);
+        limiterCeilingGainR.connect(masterAnalyserR);
         rtaAnalyserNode = audioCtx.createAnalyser();
         rtaAnalyserNode.fftSize = 4096;
         rtaAnalyserNode.smoothingTimeConstant = 0.72;
         rtaAnalyserNode.minDecibels = -90;
         rtaAnalyserNode.maxDecibels = -4;
-        masterOutGain.connect(rtaAnalyserNode);
+        mergerNode.connect(rtaAnalyserNode);
         clickGainL = makeMonoGain();
         clickGainR = makeMonoGain();
         clickGainL.connect(limiterL);
@@ -3598,7 +4002,13 @@
         scCtx = audioCtx;
         scEqCreateBus('metro', clickGainL,    clickGainR,    limiterL, limiterR);
         scEqCreateBus('perc',  percGainNodeL, percGainNodeR, limiterL, limiterR);
-        scEqCreateBus('sfx',   sfxGainNodeL,  sfxGainNodeR,  limiterL, limiterR);
+        if (isClickOnLeft()) {
+          scEqCreateBus('sfx',    null,          sfxGainNodeR, limiterL, limiterR);
+          scEqCreateBus('sfxiem', sfxGainNodeL,  null,         limiterL, limiterR);
+        } else {
+          scEqCreateBus('sfx',    sfxGainNodeL,  null,         limiterL, limiterR);
+          scEqCreateBus('sfxiem', null,          sfxGainNodeR, limiterL, limiterR);
+        }
         // FX: side-isolated per-bus REVERB sends (L stays on L, R stays on R — no click/FOH bleed)
         scEnsureRevState();
         scBuildReverbGraph();
@@ -3690,12 +4100,17 @@
     // Transparent Master Safety Limiter (DynamicsCompressor as brickwall + output ceiling trim).
     // OFF = threshold 0 dB + unity ceiling -> fully bypassed (no coloration). ON = user threshold/ceiling.
     function applyLimiterSettings() {
-      if (!audioCtx || !limiterComp || !limiterCeilingGain) return;
+      if (!audioCtx || !limiterCompL || !limiterCompR || !limiterCeilingGainL || !limiterCeilingGainR) return;
       const on = state.limiterOn === true;
       const thresh = Number.isFinite(state.limiterThresh) ? Math.max(-30, Math.min(0, state.limiterThresh)) : -1;
       const ceil = Number.isFinite(state.limiterCeiling) ? Math.max(-12, Math.min(0, state.limiterCeiling)) : -0.5;
-      limiterComp.threshold.value = on ? thresh : 0;
-      limiterCeilingGain.gain.setTargetAtTime(on ? Math.pow(10, ceil / 20) : 1, audioCtx.currentTime, 0.01);
+      const effThresh = on ? thresh : 0;
+      const effCeilGain = on ? Math.pow(10, ceil / 20) : 1;
+      const now = audioCtx.currentTime;
+      limiterCompL.threshold.setTargetAtTime(effThresh, now, 0.005);
+      limiterCompR.threshold.setTargetAtTime(effThresh, now, 0.005);
+      limiterCeilingGainL.gain.setTargetAtTime(effCeilGain, now, 0.01);
+      limiterCeilingGainR.gain.setTargetAtTime(effCeilGain, now, 0.01);
     }
 
 
@@ -3718,8 +4133,41 @@
         scEqCreateBus('data',      dataGainNodeL,  null,          limiterL, limiterR);
         scEqCreateBus('dataclick', null,           dataGainNodeR, limiterL, limiterR);
       }
+      if (sfxGainNodeL && sfxGainNodeR) {
+        try { sfxGainNodeL.disconnect(); } catch (_) {}
+        try { sfxGainNodeR.disconnect(); } catch (_) {}
+        if (isClickOnLeft()) {
+          scEqCreateBus('sfx',    null,          sfxGainNodeR, limiterL, limiterR);
+          scEqCreateBus('sfxiem', sfxGainNodeL,  null,         limiterL, limiterR);
+        } else {
+          scEqCreateBus('sfx',    sfxGainNodeL,  null,         limiterL, limiterR);
+          scEqCreateBus('sfxiem', null,          sfxGainNodeR, limiterL, limiterR);
+        }
+        if (meterAnalysers) {
+          if (meterAnalysers.sfxL) { try { sfxGainNodeL.connect(meterAnalysers.sfxL); } catch (_) {} }
+          if (meterAnalysers.sfxR) { try { sfxGainNodeR.connect(meterAnalysers.sfxR); } catch (_) {} }
+        }
+      }
       scApplyBusEq('data');
       scApplyBusEq('dataclick');
+      if (masterOutGainL && masterOutGainR && limiterCompL && limiterCompR) {
+        try { masterOutGainL.disconnect(); } catch (_) {}
+        try { masterOutGainR.disconnect(); } catch (_) {}
+        if (isClickOnLeft()) {
+          // Click on L -> PA is R: insert Master PA EQ on R only; keep L (IEM click) clean direct
+          masterOutGainL.connect(limiterCompL);
+          scEqCreateBus('master', null, masterOutGainR, limiterCompL, limiterCompR);
+        } else {
+          // Click on R -> PA is L: insert Master PA EQ on L only; keep R (IEM click) clean direct
+          scEqCreateBus('master', masterOutGainL, null, limiterCompL, limiterCompR);
+          masterOutGainR.connect(limiterCompR);
+        }
+      }
+      scApplyBusEq('sfx');
+      scApplyBusEq('sfxiem');
+      scApplyBusEq('reverb');
+      scApplyBusEq('master');
+      try { scApplySfxInternalToneEq(); } catch (_) {}
       // Rebuild the post-EQ reverb taps (DATA is rebuilt on click-channel changes; the send
       // only ever taps this bus' own side, so the embedded CLICK never enters the reverb).
       try { scRewireRevSends(); } catch (_) {}
@@ -3763,11 +4211,12 @@
       if (state.dataDelayR) state.dataDelayR.delayTime.setTargetAtTime(getWorkletLatencySec(ratio), now, 0.02);
     }
 
-    // Fixed calibration pad for the app metronome. Bundled click samples peak near 0 dBFS while
-    // Data Tracks are auto-normalized ~ -12 dBFS RMS, so without this trim the click blares hotter
-    // than the music and constantly triggers the master limiter (the "limiter grabs the metronome"
-    // symptom) and makes data vs. metro levels feel wildly mismatched.
-    const METRO_CLICK_TRIM = Math.pow(10, -9 / 20); // ≈ -9 dB (tune here if the click is still too hot)
+    // Fixed calibration pads (internal trims; UI faders & pad levels remain at clean 0.0 dB / 100%).
+    // Bundled click samples peak near -1.5 to -0.9 dBFS, so -5.0 dB aligns kits at 0.0 dB in
+    // METRO_KIT_TRIM_DB to match a -6 dBFS normalized DATA CLICK track.
+    const METRO_CLICK_TRIM = Math.pow(10, -5.0 / 20); // ≈ -5.0 dB base trim (per-kit fine-tune in METRO_KIT_TRIM_DB)
+    const SFX_PA_TRIM_DB = -1.5;    // Internal headroom trim for PA/DATA MPC pads (prevents clipping over -14 LUFS DATA)
+    const SFX_CLICK_TRIM_DB = -4.0; // Internal headroom trim for CLICK/Voice Cue MPC pads (prevents click-bus clipping)
 
     function applyClickGains(atTime = null) {
       if (!audioCtx || !clickGainL || !clickGainR) return;
@@ -3818,8 +4267,8 @@
       dataGainNodeR.gain.setTargetAtTime(state.dataGainR, now, 0.006);
     }
 
-    /* ---------- In-app loudness auto-normalize (target ≈ -16 LUFS via RMS proxy) ---------- */
-    const SC_AUTO_NORM_TARGET_RMS = 0.25; // ≈ -12 dBFS RMS reference so all backing tracks are consistent
+    /* ---------- In-app loudness auto-normalize (target ≈ -14 LUFS via active RMS proxy) ---------- */
+    const SC_AUTO_NORM_TARGET_RMS = 0.20; // ≈ -14 dBFS active RMS so a -14 LUFS track measures around gain 1.00
     // Measures ONE channel on purpose: stereo DATA tracks carry the metronome click on the
     // click side, so summing both channels inflated the level and made AUTO NORM boost the
     // music way too far (and then it overwrote the click channel's gain as well).
@@ -3838,10 +4287,15 @@
         const rendered = await off.startRendering();
         const data = rendered.getChannelData(0);
         let sum = 0;
-        for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-        const rms = Math.sqrt(sum / Math.max(1, data.length));
-        // Clamp to the real fader range (0…1.5) so AUTO NORM can never demand 400%.
-        const gain = rms < 1e-5 ? 1 : Math.max(0.1, Math.min(1.5, SC_AUTO_NORM_TARGET_RMS / rms));
+        let counted = 0;
+        for (let i = 0; i < data.length; i++) {
+          const sample = data[i];
+          if (Math.abs(sample) < 0.003) continue;
+          sum += sample * sample;
+          counted++;
+        }
+        const rms = counted > 0 ? Math.sqrt(sum / counted) : 0;
+        const gain = rms < 1e-5 ? 1 : Math.max(0.15, Math.min(2.0, SC_AUTO_NORM_TARGET_RMS / rms));
         return { rms, gain };
       } catch (_) { return { rms: 0, gain: 1 }; }
     }
@@ -3864,7 +4318,7 @@
       try { if (typeof window.__scSyncLevelsFromState === 'function') window.__scSyncLevelsFromState(null, true); } catch (_) {}
       try { autoSaveLoadedSongMeta(); } catch (_) {}
       const db = 20 * Math.log10(rms);
-      notify(`Auto Normalize ✓ RMS ${Number.isFinite(db) ? db.toFixed(1) : '-'}dBFS → Data = ${gain.toFixed(2)} (เป้า -16 LUFS)`, 5000);
+      notify(`Auto Normalize ✓ RMS ${Number.isFinite(db) ? db.toFixed(1) : '-'}dBFS → Data = ${gain.toFixed(2)} (เป้า -14 LUFS)`, 5000);
     }
     const autoNormBtn = document.getElementById('scAutoNormBtn');
     autoNormBtn?.addEventListener('click', autoNormalizeCurrentSong);
@@ -3872,12 +4326,12 @@
     function applySfxGains() {
       if (!audioCtx || !sfxGainNodeL || !sfxGainNodeR) return;
       const now = audioCtx.currentTime;
-      const level = Math.max(0, Number(state.sfxGain) || 0);
-      // The SFX fader is a plain level trim on both sides of the SFX bus. Which side a pad
-      // actually feeds is decided per voice (DATA / CLICK / L / R / LR) in
-      // scGetPadSides(), so a hard-panned pad is never gated away by the OUT selector.
-      sfxGainNodeL.gain.setTargetAtTime(level, now, 0.006);
-      sfxGainNodeR.gain.setTargetAtTime(level, now, 0.006);
+      const paLevel = Math.max(0, Number(state.sfxGain) || 0);
+      const iemLevel = Math.max(0, Number(state.sfxIemGain ?? state.sfxGain) || 0);
+      const leftLevel = isClickOnLeft() ? iemLevel : paLevel;
+      const rightLevel = isClickOnLeft() ? paLevel : iemLevel;
+      sfxGainNodeL.gain.setTargetAtTime(leftLevel, now, 0.006);
+      sfxGainNodeR.gain.setTargetAtTime(rightLevel, now, 0.006);
     }
 
     // ---- MPC pad bus routing (all pads run through the SFX strip: fader → EQ → mute/solo →
@@ -4077,10 +4531,11 @@
 
       const finalVel = state.sfxFullLevel ? 1.0 : Math.max(0.3, Math.min(1.0, velocity));
       const padGainAmt = Math.max(0, Math.min(2.0, (pad.level ?? 1.0) * finalVel));
+      const sfxRouteTrim = Math.pow(10, (pad.route === 'CLICK' ? SFX_CLICK_TRIM_DB : SFX_PA_TRIM_DB) / 20);
       // Every pad runs through the SFX strip bus (fader → EQ → mute/solo → meter/reverb),
       // so the SFX channel strip controls all 64 MPC pads. DATA / CLICK only pick the side.
       const connectPadBusToRoute = (node) => {
-        node.gain.setValueAtTime(padGainAmt, now);
+        node.gain.setValueAtTime(padGainAmt * sfxRouteTrim, now);
         scConnectPadToSfxBus(node, pad);
       };
 
@@ -4582,7 +5037,10 @@
       const handCents = hand * 5;
       const tuneCents = inst.tune || 0; // per-instrument tuning (cents)
 
-      const trim = singleLayer ? (0.04 + 0.96 * Math.pow(vn, 1.4)) : percVelTrim(vel, four);
+      // Multi-layer sampled instruments carry intrinsic timbre/level steps across pp/p/mf/ff WAVs;
+      // pairing them with a smooth musical velocity gain curve (0.48..1.10) makes pp/p/mf/ff
+      // presets unmistakably distinct in both loudness and tone!
+      const trim = singleLayer ? (0.04 + 0.96 * Math.pow(vn, 1.4)) : (0.48 + 0.62 * Math.pow(vn, 1.15));
       let instVol = inst.gain ?? 1.0;
       const velBal = velocityBalanceTrims && velocityBalanceTrims[inst.id];
       if (velBal && velBal.gainMult !== 1) instVol *= velBal.gainMult;
@@ -4609,33 +5067,57 @@
         weights = percLayerWeights(vel, false);
       }
       weights = weights.filter(([lvl]) => inst.buffers[lvl]);
+      if (!weights.length && presentLayers.length > 0) {
+        // Fallback to nearest already-loaded real WAV layer while remaining layers decode
+        weights = [[presentLayers[presentLayers.length - 1], 1]];
+      }
       if (!weights.length) {
-        // Minimal synth fallback while WAVs finish decoding
-        const velScale = 0.15 + 0.85 * vn;
-        const osc = audioCtx.createOscillator();
-        const env = audioCtx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime((inst.id.includes('lo') ? 140 : 420) * Math.pow(2, tuneCents / 1200), time);
-        osc.frequency.exponentialRampToValueAtTime(80, time + 0.12);
-        env.gain.setValueAtTime(0.001, time);
-        env.gain.linearRampToValueAtTime(0.4 * velScale, time + 0.004);
-        env.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
-        osc.connect(env); env.connect(outL); env.connect(outR);
-        osc.onended = () => { try { osc.disconnect(); env.disconnect(); } catch (_) {} };
-        osc.start(time); osc.stop(time + 0.13);
+        // Trigger lazy WAV decode immediately and stay silent for this hit instead of playing a fake synth beep
+        try { ensureInstrumentBuffers(inst); } catch (_) {}
         return;
       }
       // If the crossfaded layers share one buffer (ching/chab/gong) play it once
       let plan = weights;
       if (plan.length === 2 && inst.buffers[plan[0][0]] === inst.buffers[plan[1][0]]) plan = [[plan[0][0], 1]];
 
-      const tone = audioCtx.createBiquadFilter();
-      tone.type = 'lowpass';
-      tone.frequency.setValueAtTime(cutoff, time);
-      tone.Q.setValueAtTime(0.5, time);
       const hitGain = audioCtx.createGain();
       hitGain.gain.setValueAtTime(trim * instVol * handGain, time);
-      tone.connect(hitGain);
+      let voiceTarget = hitGain;
+      let tone = null;
+      if (singleLayer) {
+        tone = audioCtx.createBiquadFilter();
+        tone.type = 'lowpass';
+        tone.frequency.setValueAtTime(cutoff, time);
+        tone.Q.setValueAtTime(0.5, time);
+        tone.connect(hitGain);
+        voiceTarget = tone;
+      }
+      // Per-instrument corrective tone EQ (fixes muffled/boomy samples detected by 38-instrument RTA audit)
+      const PERC_INST_CORRECTIVE_EQ = {
+        conga_lo:   [{ t: 'peaking',  f: 185, q: 1.4,   g: -3.0 }, { t: 'highshelf', f: 550, q: 0.707, g: 6.5 }],
+        conga_lo_m: [{ t: 'highpass', f: 120, q: 0.707, g:  0.0 }, { t: 'highshelf', f: 650, q: 0.707, g: 6.0 }],
+        bongo_lo:   [{ t: 'peaking',  f: 270, q: 1.4,   g: -2.5 }, { t: 'highshelf', f: 650, q: 0.707, g: 4.5 }],
+        glong2_L:   [{ t: 'peaking',  f: 98,  q: 1.4,   g: -3.0 }, { t: 'highshelf', f: 450, q: 0.707, g: 6.0 }],
+        pomang_4:   [{ t: 'peaking',  f: 210, q: 1.3,   g: -2.0 }, { t: 'highshelf', f: 600, q: 0.707, g: 4.5 }],
+        pomang_m:   [{ t: 'peaking',  f: 210, q: 1.3,   g: -2.0 }, { t: 'highshelf', f: 600, q: 0.707, g: 4.5 }]
+      };
+      let instEqNodes = null;
+      const eqSpecs = PERC_INST_CORRECTIVE_EQ[inst.id];
+      if (eqSpecs) {
+        instEqNodes = eqSpecs.map((sp) => {
+          const flt = audioCtx.createBiquadFilter();
+          flt.type = sp.t;
+          flt.frequency.setValueAtTime(sp.f, time);
+          flt.Q.setValueAtTime(sp.q, time);
+          if (sp.g) flt.gain.setValueAtTime(sp.g, time);
+          return flt;
+        });
+        for (let idx = 0; idx < instEqNodes.length - 1; idx++) {
+          instEqNodes[idx].connect(instEqNodes[idx + 1]);
+        }
+        instEqNodes[instEqNodes.length - 1].connect(voiceTarget);
+        voiceTarget = instEqNodes[0];
+      }
       hitGain.connect(outL);
       hitGain.connect(outR);
 
@@ -4651,13 +5133,17 @@
         const layerGain = audioCtx.createGain();
         layerGain.gain.setValueAtTime(w, time);
         src.connect(layerGain);
-        layerGain.connect(tone);
+        layerGain.connect(voiceTarget);
         if (!voice.src) voice.src = src; // choke stops the primary; the shared hitGain fade silences the rest
         src.onended = () => {
           try { src.disconnect(); layerGain.disconnect(); } catch (_) {}
           if (--remaining === 0) {
             voiceSet.delete(voice);
-            try { tone.disconnect(); hitGain.disconnect(); } catch (_) {}
+            try {
+              if (instEqNodes) instEqNodes.forEach((n) => n.disconnect());
+              if (tone) tone.disconnect();
+              hitGain.disconnect();
+            } catch (_) {}
           }
         };
         src.start(time);
@@ -4748,7 +5234,8 @@
 
     function getPercTotalSteps() {
       const g = getActivePercGrid();
-      return g.stepsPerBar * (state.percBars === 2 ? 2 : 1);
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+      return g.stepsPerBar * bars;
     }
 
     function getSixteenthDurationSec(stepIdx = state.seqStepIndex) {
@@ -4855,9 +5342,10 @@
       state.queuedManualNextSong = null;
       try {
         if (songTitleInput) songTitleInput.value = '';
-        const fn = document.getElementById('dataFileName'); if (fn) fn.textContent = '';
-        const dl = document.getElementById('dataDurationLabel'); if (dl) dl.textContent = '';
+        const fn = document.getElementById('dataFileName'); if (fn) fn.textContent = 'No Track Loaded';
+        const dl = document.getElementById('dataDurationLabel'); if (dl) dl.textContent = '00:00.0';
       } catch (_) {}
+      try { updateDataProgressMeter(); } catch (_) {}
       try { drawWaveformCanvas(); } catch (_) {}
       try { renderSetlistQueueList(); } catch (_) {}
     }
@@ -5260,7 +5748,24 @@
       }
     }
 
-    function handoffDataToMetronomeAt(handoffTime, startBeat = 0) {
+    function advanceDeckAfterSongEnd(finishedIdx) {
+      clearFinishedDataDeck();
+      const nextIdx = (finishedIdx >= 0 && finishedIdx + 1 < state.setlistItems.length) ? (finishedIdx + 1) : -1;
+      if (nextIdx >= 0) {
+        const nextEntry = state.setlistItems[nextIdx];
+        if (nextEntry && nextEntry.songId) {
+          recallSongById(nextEntry.songId, nextIdx, false, true).then((ok) => {
+            if (ok) {
+              updateDataProgressMeter();
+              renderLiveQueuePanel();
+            }
+          }).catch(() => {});
+        }
+      }
+    }
+
+    function handoffDataToMetronomeAt(handoffTime, startBeat = 0, isEndOfTrack = false) {
+      const finishedIdx = state.activeSetlistIndex;
       state.isDataPlaying = false;
       state.exitToLiveNextBar = false;
       state.seekOffsetSec = 0;
@@ -5279,6 +5784,9 @@
       updateDataProgressMeter();
       updateModeBadge();
       transitionStatusEl.textContent = state.detectedClickSync?.found ? 'SYNCED R-CLICK → METRO' : 'DATA → METRO HANDOFF';
+      if (isEndOfTrack) {
+        advanceDeckAfterSongEnd(finishedIdx);
+      }
     }
 
     // ===== PITCH-PRESERVING TIME-STRETCH (WSOLA, runs in a Web Worker) =====
@@ -5585,9 +6093,23 @@
     let lastTrimOpenTs = 0;
 
     dataProgressTrackEl.addEventListener('pointerdown', async (e) => {
-      if (!state.dataBuffer) return;
       const nowTs = performance.now();
-      const { fileSec, pxX, width } = getPointerFileSec(e);
+      const rect = dataProgressTrackEl.getBoundingClientRect();
+      const pxX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      if (!state.dataBuffer) {
+        if ((nowTs - lastWaveformTapTs) < 340 && Math.abs(pxX - lastWaveformTapX) < 36) {
+          lastWaveformTapTs = 0;
+          if (nowTs - lastTrimOpenTs > 400) {
+            lastTrimOpenTs = nowTs;
+            setTrackEditOpen();
+          }
+          return;
+        }
+        lastWaveformTapTs = nowTs;
+        lastWaveformTapX = pxX;
+        return;
+      }
+      const { fileSec, width } = getPointerFileSec(e);
       const dur = state.dataBuffer.duration;
       const { startSec, endSec } = getEffectiveTrimBounds();
       const inPx = (startSec / dur) * width;
@@ -5599,7 +6121,8 @@
         activeWaveformDrag = null;
         if (nowTs - lastTrimOpenTs > 400) {
           lastTrimOpenTs = nowTs;
-          openTrimEditor();
+          const isOpen = setTrackEditOpen();
+          notify(isOpen ? 'เปิดโหมดแก้ไขเพลงแล้ว (แตะ 2 ครั้งที่คลื่นเสียงอีกครั้งเพื่อปิด)' : 'ปิดโหมดแก้ไขเพลงแล้ว', 1800);
         }
         return;
       }
@@ -6330,12 +6853,15 @@
       const customBuf = metroSampleSlots[slotType]?.buffer;
       const bundledBuf = bundledMetroKits[state.metroSoundKit]?.[slotType];
       const activeBuf = customBuf || bundledBuf;
+      const kitKey = activeBuf ? (customBuf ? null : state.metroSoundKit) : 'synth';
+      const kitTrim = Math.pow(10, (METRO_KIT_TRIM_DB[kitKey] ?? 0) / 20);
+      const effectiveScale = safeScale * kitTrim;
       if (activeBuf) {
         const src = audioCtx.createBufferSource();
         src.buffer = activeBuf;
         const g = audioCtx.createGain();
         g.gain.setValueAtTime(0, safeTime);
-        g.gain.linearRampToValueAtTime(safeScale, safeTime + 0.0015);
+        g.gain.linearRampToValueAtTime(effectiveScale, safeTime + 0.0015);
         src.connect(g);
         g.connect(clickGainL);
         g.connect(clickGainR);
@@ -6356,7 +6882,7 @@
       osc.frequency.setValueAtTime(freq, safeTime);
       osc.frequency.exponentialRampToValueAtTime(freq * 0.55, safeTime + duration);
       env.gain.setValueAtTime(0.0001, safeTime);
-      env.gain.linearRampToValueAtTime(Math.max(0.0002, peakGain * safeScale), safeTime + 0.002);
+      env.gain.linearRampToValueAtTime(Math.max(0.0002, peakGain * effectiveScale), safeTime + 0.002);
       env.gain.exponentialRampToValueAtTime(0.0001, safeTime + duration);
       osc.connect(env); env.connect(clickGainL); env.connect(clickGainR);
       osc.onended = () => { try { osc.disconnect(); env.disconnect(); } catch (_) {} };
@@ -6516,7 +7042,7 @@
         btn.classList.toggle('btn-on', isActive);
         btn.textContent = isActive
           ? `${key} ● NOW`
-          : (isPending ? `${key} → NEXT` : `${key} (1 BAR)`);
+          : (isPending ? `CUT ${key} → NEXT` : `CUT ${key}`);
       });
     }
 
@@ -6606,8 +7132,9 @@
       // Re-lock the groove to Beat 1 (only when Percussion is actively playing and rate >= 1)
       if (!percJustStartedOrSwitched && state.percPlaying && state.percRate >= 1) {
         const percBarSteps = getActivePercGrid().stepsPerBar;
-        const barOffsetIdx = (((state.currentBarNumber - (state.percStartBarNumber || 1)) % 2) + 2) % 2;
-        state.seqStepIndex = state.percBars === 2
+        const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+        const barOffsetIdx = (((state.currentBarNumber - (state.percStartBarNumber || 1)) % bars) + bars) % bars;
+        state.seqStepIndex = bars > 1
           ? barOffsetIdx * percBarSteps
           : 0;
         state.nextSeqStepTime = time;
@@ -6750,10 +7277,11 @@
           if (state.autoChainSongs && state.preloadedNextSong) {
             switchToPreloadedSongAt(handoffAt, state.preloadedNextSong);
           } else if (state.autoHandoff || state.exitToLiveNextBar) {
-            handoffDataToMetronomeAt(handoffAt, eof.startBeat);
+            handoffDataToMetronomeAt(handoffAt, eof.startBeat, true);
           } else if (now >= state.dataSourceEndTime) {
+            const finishedIdx = state.activeSetlistIndex;
             stopMasterClock();
-            clearFinishedDataDeck();
+            advanceDeckAfterSongEnd(finishedIdx);
             return;
           }
         }
@@ -7774,18 +8302,22 @@
       inp.click();
     });
 
-    document.getElementById('toggleTrackEditBtn').addEventListener('click', (e) => {
+    function setTrackEditOpen(forceState) {
       const bar = document.getElementById('trackEditBar');
       const trimBar = document.getElementById('trimBarRow');
       const trimActions = document.getElementById('trimEditActions');
       const barJumpSec = document.querySelector('.data-barjump-sec');
-      const open = bar.classList.toggle('open');
-      if (trimBar) trimBar.classList.toggle('open', open);
-      if (trimActions) trimActions.classList.toggle('open', open);
-      if (barJumpSec) barJumpSec.classList.toggle('open', open);
-      e.currentTarget.classList.toggle('btn-on', open);
-      e.currentTarget.setAttribute('aria-pressed', String(open));
-    });
+      if (!bar) return false;
+      const next = (typeof forceState === 'boolean') ? forceState : !bar.classList.contains('open');
+      bar.classList.toggle('open', next);
+      if (trimBar) trimBar.classList.toggle('open', next);
+      if (trimActions) trimActions.classList.toggle('open', next);
+      if (barJumpSec) barJumpSec.classList.toggle('open', next);
+      return next;
+    }
+    document.getElementById('toggleTrackEditBtn')?.addEventListener('click', () => setTrackEditOpen());
+    document.getElementById('closeTrackEditBtn')?.addEventListener('click', () => setTrackEditOpen(false));
+    document.getElementById('openTrimModalFromEditBtn')?.addEventListener('click', () => openTrimEditor());
 
     document.getElementById('addQueueSongsBtn').addEventListener('click', () => {
       const inp = document.getElementById('quickAddQueueInput');
@@ -7940,25 +8472,40 @@
       percussionInstruments.forEach((inst) => {
         if (!Array.isArray(inst.steps)) inst.steps = Array(32).fill(0);
         if (inst.steps.length === 16) inst.steps = [...inst.steps, ...inst.steps];
-        while (inst.steps.length < 32) inst.steps.push(0);
+        while (inst.steps.length < MAX_SEQ_STEPS) inst.steps.push(0);
       });
     }
     ensure32StepsOnInstruments();
 
-    function setStepLength(len) {
-      state.percBars = len === 32 ? 2 : 1;
-      state.activeStepLength = getPercTotalSteps();
-      if (state.percBars !== 2) state.editingSeqBar = 0;
-      state.seqStepIndex = state.seqStepIndex % state.activeStepLength;
+    const stepLen64Btn = document.getElementById('stepLen64Btn');
+    const stepLen128Btn = document.getElementById('stepLen128Btn');
+
+    function syncPercBarButtonsUI() {
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+      if (state.editingSeqBar >= bars) state.editingSeqBar = 0;
       stepLen8Btn.classList.toggle('btn-on', false);
-      stepLen16Btn.classList.toggle('btn-on', state.percBars === 1);
-      stepLen32Btn.classList.toggle('btn-on', state.percBars === 2);
-      const is2Bar = state.percBars === 2;
-      seqPageBar1Btn.style.display = is2Bar ? '' : 'none';
-      seqPageBar2Btn.style.display = is2Bar ? '' : 'none';
-      copyBar1To2Btn.style.display = is2Bar ? '' : 'none';
-      seqPageBar1Btn.classList.toggle('btn-on', state.editingSeqBar === 0);
-      seqPageBar2Btn.classList.toggle('btn-on', state.editingSeqBar === 1);
+      stepLen16Btn.classList.toggle('btn-on', bars === 1);
+      stepLen32Btn.classList.toggle('btn-on', bars === 2);
+      if (stepLen64Btn) stepLen64Btn.classList.toggle('btn-on', bars === 4);
+      if (stepLen128Btn) stepLen128Btn.classList.toggle('btn-on', bars === 8);
+      const isMulti = bars > 1;
+      seqPageBar1Btn.style.display = isMulti ? '' : 'none';
+      seqPageBar2Btn.style.display = isMulti ? '' : 'none';
+      copyBar1To2Btn.style.display = isMulti ? '' : 'none';
+      if (isMulti) {
+        seqPageBar1Btn.textContent = `◀ BAR (${state.editingSeqBar + 1}/${bars})`;
+        seqPageBar2Btn.textContent = `BAR ▶`;
+        seqPageBar1Btn.classList.toggle('btn-on', state.editingSeqBar > 0);
+        seqPageBar2Btn.classList.toggle('btn-on', state.editingSeqBar < bars - 1);
+      }
+    }
+
+    function setStepLength(len) {
+      state.percBars = len === 128 ? 8 : len === 64 ? 4 : len === 32 ? 2 : 1;
+      state.activeStepLength = getPercTotalSteps();
+      if (state.editingSeqBar >= state.percBars) state.editingSeqBar = 0;
+      state.seqStepIndex = state.seqStepIndex % state.activeStepLength;
+      syncPercBarButtonsUI();
       renderSequencerGrid();
       persistConsolePreferences();
     }
@@ -7966,29 +8513,33 @@
     stepLen8Btn.addEventListener('click', () => setStepLength(8));
     stepLen16Btn.addEventListener('click', () => setStepLength(16));
     stepLen32Btn.addEventListener('click', () => setStepLength(32));
+    if (stepLen64Btn) stepLen64Btn.addEventListener('click', () => setStepLength(64));
+    if (stepLen128Btn) stepLen128Btn.addEventListener('click', () => setStepLength(128));
 
     seqPageBar1Btn.addEventListener('click', () => {
-      state.editingSeqBar = 0;
-      seqPageBar1Btn.classList.add('btn-on');
-      seqPageBar2Btn.classList.remove('btn-on');
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+      state.editingSeqBar = (state.editingSeqBar - 1 + bars) % bars;
+      syncPercBarButtonsUI();
       renderSequencerGrid();
     });
 
     seqPageBar2Btn.addEventListener('click', () => {
-      state.editingSeqBar = 1;
-      seqPageBar2Btn.classList.add('btn-on');
-      seqPageBar1Btn.classList.remove('btn-on');
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+      state.editingSeqBar = (state.editingSeqBar + 1) % bars;
+      syncPercBarButtonsUI();
       renderSequencerGrid();
     });
 
     copyBar1To2Btn.addEventListener('click', () => {
       const barLen = getActivePercGrid().stepsPerBar;
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
       percussionInstruments.forEach((inst) => {
-        for (let i = 0; i < barLen; i++) inst.steps[i + barLen] = inst.steps[i];
+        for (let b = 1; b < bars; b++) {
+          for (let i = 0; i < barLen; i++) inst.steps[b * barLen + i] = inst.steps[i];
+        }
       });
-      state.editingSeqBar = 1;
-      seqPageBar2Btn.classList.add('btn-on');
-      seqPageBar1Btn.classList.remove('btn-on');
+      state.editingSeqBar = Math.min(1, bars - 1);
+      syncPercBarButtonsUI();
       renderSequencerGrid();
       autoSaveActivePercGroove();
     });
@@ -7996,7 +8547,7 @@
     copyHalfBtn.addEventListener('click', () => {
       const barLen = getActivePercGrid().stepsPerBar;
       const half = Math.floor(barLen / 2);
-      const off = state.percBars === 2 ? state.editingSeqBar * barLen : 0;
+      const off = state.percBars > 1 ? state.editingSeqBar * barLen : 0;
       percussionInstruments.forEach((inst) => {
         for (let i = 0; i < half; i++) inst.steps[off + i + half] = inst.steps[off + i];
       });
@@ -8134,6 +8685,7 @@
           const inst = percussionInstruments.find((i) => i.id === ezSelectedInstId);
           if (!inst) return;
           await initAudioGraph(); await ensureAudioRunning();
+          await ensureInstrumentBuffers(inst);
           triggerPercussionLayer(inst, 3, audioCtx.currentTime, null, true);
           savePercTuneToDB();
         });
@@ -8530,7 +9082,8 @@
       const seqFrag = document.createDocumentFragment();
       const g = getActivePercGrid();
       const visibleCount = g.stepsPerBar;
-      const stepOffset = state.percBars === 2 ? state.editingSeqBar * visibleCount : 0;
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+      const stepOffset = bars > 1 ? state.editingSeqBar * visibleCount : 0;
       const gridCols = `146px repeat(${visibleCount}, minmax(26px, 1fr))`;
 
       // Sticky Beat Ruler Header (EZdrummer style)
@@ -8541,8 +9094,8 @@
       corner.className = 'dim-txt';
       corner.style.fontWeight = '800';
       corner.style.paddingLeft = '6px';
-      corner.textContent = state.percBars === 2
-        ? `BAR ${state.editingSeqBar + 1}/2 · ${g.label}`
+      corner.textContent = bars > 1
+        ? `BAR ${state.editingSeqBar + 1}/${bars} · ${g.label}`
         : g.label;
       ruler.appendChild(corner);
 
@@ -8754,7 +9307,7 @@
     }
 
     let recallToken = 0;
-    async function recallSongById(songId, setlistIdx = -1, autoArmNextBar = false) {
+    async function recallSongById(songId, setlistIdx = -1, autoArmNextBar = false, deferBpmIfRunning = false) {
       const myToken = ++recallToken;
       const song = await getSongByIdFromDB(songId);
       if (myToken !== recallToken) return false;
@@ -8818,7 +9371,7 @@
       state.seekOffsetSec = 0; state.currentBarNumber = 1;
       updateRClickSyncBadge();
 
-      applyLoadedSongBpm(!!autoArmNextBar);
+      applyLoadedSongBpm(!!autoArmNextBar || (!!deferBpmIfRunning && state.isRunning && !state.isDataPlaying));
       songTitleInput.value = state.currentSongTitle;
       document.getElementById('songBpmInput').value = state.songBpm;
       document.getElementById('offsetSecInput').value = state.downbeatOffsetSec;
@@ -8921,7 +9474,7 @@
       renderSetlistQueueList();
     }
 
-    async function persistQueueEntryPerf(entry) {
+    async function persistQueueEntryPerf(entry, skipRerender = false) {
       try { await addSetlistItemToDB(entry); } catch (_) {}
       // Keep the song-record KEY in sync so fresh loads (outside the queue) honour the same transposition.
       try {
@@ -8931,7 +9484,24 @@
           await saveSongRecordToDB(song);
         }
       } catch (_) {}
-      renderSetlistQueueList();
+      // Keep any preloaded or manually cued next song in sync with the updated Key / BPM
+      if (state.preloadedNextSong && state.preloadedNextSong.queueId === entry.queueId) {
+        state.preloadedNextSong.pitchSemitones = Number(entry.pitchSemitones) || 0;
+        state.preloadedNextSong.speedBpm = (typeof entry.speedBpm === 'number' && entry.speedBpm > 0) ? entry.speedBpm : null;
+      }
+      if (state.queuedManualNextSong && state.queuedManualNextSong.queueId === entry.queueId) {
+        state.queuedManualNextSong.pitchSemitones = Number(entry.pitchSemitones) || 0;
+        state.queuedManualNextSong.speedBpm = (typeof entry.speedBpm === 'number' && entry.speedBpm > 0) ? entry.speedBpm : null;
+      }
+      // If this queue entry is the currently active/loaded song, apply immediately to the live deck
+      const activeEntry = state.activeSetlistIndex >= 0 ? state.setlistItems[state.activeSetlistIndex] : null;
+      if (activeEntry && activeEntry.queueId === entry.queueId) {
+        const nativeBpm = Math.max(30, Math.min(280, Math.round(Number(entry.songBpm) || state.songBpm || 120)));
+        const targetBpm = (typeof entry.speedBpm === 'number' && entry.speedBpm > 0) ? Math.round(entry.speedBpm) : nativeBpm;
+        setPitchSemitones(Number(entry.pitchSemitones) || 0);
+        setDataSpeedBpmDelta(targetBpm - nativeBpm);
+      }
+      if (!skipRerender) renderSetlistQueueList();
     }
 
     function renderLiveQueuePanel() {
@@ -8942,7 +9512,7 @@
         const empty = document.createElement('div');
         empty.className = 'live-queue-row';
         empty.style.cursor = 'default';
-        empty.innerHTML = '<span class="dim-txt">คิวว่าง — กด "+ เลือกเพลงออฟไลน์" เพื่อเลือกเพลงที่โหลดเก็บไว้ในเครื่อง หรือ "+ ไฟล์เครื่อง"</span>';
+        empty.innerHTML = '<span class="dim-txt">คิวว่าง — กด "+ เพิ่มเพลง" ด้านล่างเพื่อเลือกเพลงเข้าคิว</span>';
         el.appendChild(empty);
         applyStageLockUI();
         return;
@@ -8983,6 +9553,9 @@
           }
         });
 
+        const topRow = document.createElement('div');
+        topRow.className = 'live-queue-top';
+
         const leftWrap = document.createElement('div');
         leftWrap.style.display = 'flex';
         leftWrap.style.alignItems = 'center';
@@ -8999,8 +9572,46 @@
         meta.className = 'live-queue-meta';
         meta.style.flex = '1';
         meta.style.cursor = 'pointer';
-        meta.title = 'แตะชื่อเพลงเพื่อโหลดดู Waveform';
+        meta.title = 'แตะเพื่อโหลดดู Waveform · กดค้างเพื่อแก้ไขเพลง (Edit)';
+        let metaHoldTimer = null;
+        let metaDidHoldEdit = false;
+        let metaStartX = 0;
+        let metaStartY = 0;
+        const cancelMetaHold = () => {
+          if (metaHoldTimer) { clearTimeout(metaHoldTimer); metaHoldTimer = null; }
+        };
+        meta.addEventListener('pointerdown', (e) => {
+          if (state.stageLocked) return;
+          metaDidHoldEdit = false;
+          metaStartX = e.clientX;
+          metaStartY = e.clientY;
+          cancelMetaHold();
+          metaHoldTimer = setTimeout(async () => {
+            metaHoldTimer = null;
+            metaDidHoldEdit = true;
+            if (state.isDataPlaying && !isCurrent) {
+              notify('กำลังเล่นเพลงอื่นอยู่ — หยุดเพลงก่อนเพื่อแก้ไขเพลงนี้');
+              return;
+            }
+            if (!isCurrent) {
+              const ok = await recallSongById(entry.songId, idx, false);
+              if (!ok) return;
+              updateDataProgressMeter();
+            }
+            setTrackEditOpen(true);
+            notify(`โหมดแก้ไข: "${entry.title}"`, 2200);
+          }, 500);
+        });
+        meta.addEventListener('pointermove', (e) => {
+          if (!metaHoldTimer) return;
+          if (Math.hypot(e.clientX - metaStartX, e.clientY - metaStartY) > 10) {
+            cancelMetaHold();
+          }
+        });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => meta.addEventListener(ev, cancelMetaHold));
+        meta.addEventListener('contextmenu', (e) => e.preventDefault());
         meta.addEventListener('click', async () => {
+          if (metaDidHoldEdit) { metaDidHoldEdit = false; return; }
           if (state.isDataPlaying) {
             if (isCurrent) {
               updateDataProgressMeter();
@@ -9027,8 +9638,9 @@
         titleEl.textContent = `${idx + 1}. ${entry.title}`;
         const subEl = document.createElement('div');
         subEl.className = 'live-queue-sub';
+        const nativeBpm = Math.max(30, Math.min(280, Math.round(Number(entry.songBpm) || 120)));
         const bpmSpan = document.createElement('span');
-        bpmSpan.textContent = `${entry.songBpm} BPM`;
+        bpmSpan.textContent = `ORIG ${nativeBpm} BPM`;
         subEl.appendChild(bpmSpan);
         if (pillText) {
           const pill = document.createElement('span');
@@ -9038,70 +9650,149 @@
           subEl.appendChild(pill);
         }
         meta.append(titleEl, subEl);
+        leftWrap.append(grip, meta);
 
-        // Per-song performance overrides: KEY (pitch) + SPEED (target BPM) — editable before play
+        // Per-song tactile KEY & BPM steppers (row 2 — wide thumb-friendly pills, tap center to reset)
         const ctrlWrap = document.createElement('div');
         ctrlWrap.className = 'live-queue-ctrl';
+        const _stopBubble = (e) => e.stopPropagation();
 
-        const keyLabel = document.createElement('label');
-        keyLabel.textContent = 'KEY';
-        ctrlWrap.appendChild(keyLabel);
-        const keySel = document.createElement('select');
-        keySel.className = 'guard';
-        keySel.title = 'เปลี่ยนคีย์ของเพลงนี้ (กึ่งเสียง)';
-        for (let st = -12; st <= 12; st++) {
-          const o = document.createElement('option');
-          o.value = String(st);
-          o.textContent = st === 0 ? '0 (ORIG)' : (st > 0 ? `+${st}` : String(st));
-          keySel.appendChild(o);
-        }
-        keySel.value = String(Number(entry.pitchSemitones) || 0);
-        ctrlWrap.appendChild(keySel);
+        // --- KEY STEPPER (-12..+12 ST) ---
+        const keyStepper = document.createElement('div');
+        keyStepper.className = 'q-stepper';
+        const keyDecBtn = document.createElement('button');
+        keyDecBtn.type = 'button';
+        keyDecBtn.className = 'q-step-btn guard';
+        keyDecBtn.textContent = '−';
+        keyDecBtn.setAttribute('aria-label', 'ลดคีย์ 1 กึ่งเสียง');
+        const keyValBtn = document.createElement('button');
+        keyValBtn.type = 'button';
+        keyValBtn.className = 'q-step-val guard';
+        keyValBtn.title = 'แตะเพื่อรีเซ็ตคีย์กลับ 0 (ORIG)';
+        const keyIncBtn = document.createElement('button');
+        keyIncBtn.type = 'button';
+        keyIncBtn.className = 'q-step-btn guard';
+        keyIncBtn.textContent = '+';
+        keyIncBtn.setAttribute('aria-label', 'เพิ่มคีย์ 1 กึ่งเสียง');
 
-        const spdLabel = document.createElement('label');
-        spdLabel.textContent = 'BPM';
-        ctrlWrap.appendChild(spdLabel);
-        const spdSel = document.createElement('select');
-        spdSel.className = 'guard';
-        spdSel.title = 'ตั้งความเร็ว (BPM เป้าหมาย)';
-        const nativeBpm = Math.max(30, Math.min(280, Math.round(Number(entry.songBpm) || 120)));
+        const syncKeyStepperUI = () => {
+          const st = Math.max(-12, Math.min(12, Math.round(Number(entry.pitchSemitones) || 0)));
+          entry.pitchSemitones = st;
+          keyStepper.classList.toggle('is-modified', st !== 0);
+          keyValBtn.textContent = st === 0 ? 'KEY 0' : `KEY ${st > 0 ? '+' : ''}${st} ↺`;
+          keyDecBtn.disabled = st <= -12;
+          keyIncBtn.disabled = st >= 12;
+        };
+        const stepKey = (delta) => {
+          const cur = Math.round(Number(entry.pitchSemitones) || 0);
+          const next = Math.max(-12, Math.min(12, cur + delta));
+          if (next === cur) return;
+          entry.pitchSemitones = next;
+          syncKeyStepperUI();
+          persistQueueEntryPerf(entry, true);
+        };
+        keyDecBtn.addEventListener('click', (e) => { _stopBubble(e); stepKey(-1); });
+        keyIncBtn.addEventListener('click', (e) => { _stopBubble(e); stepKey(1); });
+        keyValBtn.addEventListener('click', (e) => {
+          _stopBubble(e);
+          if ((Number(entry.pitchSemitones) || 0) !== 0) {
+            entry.pitchSemitones = 0;
+            syncKeyStepperUI();
+            persistQueueEntryPerf(entry, true);
+          }
+        });
+        syncKeyStepperUI();
+        keyStepper.append(keyDecBtn, keyValBtn, keyIncBtn);
+
+        // --- BPM STEPPER (native ±25 BPM, supports press-and-hold) ---
         const loBpm = Math.max(30, nativeBpm - 25);
         const hiBpm = Math.min(280, nativeBpm + 25);
-        for (let b = loBpm; b <= hiBpm; b++) {
-          const o = document.createElement('option');
-          o.value = String(b);
-          o.textContent = b === nativeBpm ? `${b} (ORIG)` : String(b);
-          spdSel.appendChild(o);
-        }
-        const curSpeed = (typeof entry.speedBpm === 'number' && entry.speedBpm > 0) ? Math.round(entry.speedBpm) : nativeBpm;
-        spdSel.value = String(Math.max(loBpm, Math.min(hiBpm, curSpeed)));
-        ctrlWrap.appendChild(spdSel);
+        const bpmStepper = document.createElement('div');
+        bpmStepper.className = 'q-stepper';
+        const bpmDecBtn = document.createElement('button');
+        bpmDecBtn.type = 'button';
+        bpmDecBtn.className = 'q-step-btn guard';
+        bpmDecBtn.textContent = '−';
+        bpmDecBtn.setAttribute('aria-label', 'ลดความเร็ว 1 BPM');
+        const bpmValBtn = document.createElement('button');
+        bpmValBtn.type = 'button';
+        bpmValBtn.className = 'q-step-val guard';
+        bpmValBtn.title = `แตะเพื่อรีเซ็ตความเร็วกลับ ${nativeBpm} BPM (ORIG)`;
+        const bpmIncBtn = document.createElement('button');
+        bpmIncBtn.type = 'button';
+        bpmIncBtn.className = 'q-step-btn guard';
+        bpmIncBtn.textContent = '+';
+        bpmIncBtn.setAttribute('aria-label', 'เพิ่มความเร็ว 1 BPM');
 
-        // Prevent tapping the key/speed selects from triggering the title's load-waveform handler
-        const _stopBubble = (e) => e.stopPropagation();
-        [keySel, spdSel].forEach((s) => {
+        const getEntryBpm = () => (typeof entry.speedBpm === 'number' && entry.speedBpm > 0)
+          ? Math.max(loBpm, Math.min(hiBpm, Math.round(entry.speedBpm)))
+          : nativeBpm;
+
+        const syncBpmStepperUI = () => {
+          const cur = getEntryBpm();
+          const modified = cur !== nativeBpm;
+          bpmStepper.classList.toggle('is-modified', modified);
+          bpmValBtn.textContent = modified ? `${cur} BPM ↺` : `${cur} BPM`;
+          bpmDecBtn.disabled = cur <= loBpm;
+          bpmIncBtn.disabled = cur >= hiBpm;
+        };
+        const stepBpm = (delta) => {
+          const cur = getEntryBpm();
+          const next = Math.max(loBpm, Math.min(hiBpm, cur + delta));
+          if (next === cur) return;
+          entry.speedBpm = next === nativeBpm ? null : next;
+          syncBpmStepperUI();
+          persistQueueEntryPerf(entry, true);
+        };
+        const attachHoldRepeat = (btn, delta) => {
+          let holdTimeout = null;
+          let holdInterval = null;
+          let didRepeat = false;
+          const clearHold = () => {
+            clearTimeout(holdTimeout);
+            clearInterval(holdInterval);
+            holdTimeout = null;
+            holdInterval = null;
+          };
+          btn.addEventListener('pointerdown', (e) => {
+            _stopBubble(e);
+            didRepeat = false;
+            clearHold();
+            holdTimeout = setTimeout(() => {
+              didRepeat = true;
+              stepBpm(delta);
+              holdInterval = setInterval(() => stepBpm(delta), 85);
+            }, 340);
+          });
+          ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => btn.addEventListener(ev, clearHold));
+          btn.addEventListener('click', (e) => {
+            _stopBubble(e);
+            if (!didRepeat) stepBpm(delta);
+            didRepeat = false;
+          });
+        };
+        attachHoldRepeat(bpmDecBtn, -1);
+        attachHoldRepeat(bpmIncBtn, 1);
+        bpmValBtn.addEventListener('click', (e) => {
+          _stopBubble(e);
+          if (getEntryBpm() !== nativeBpm) {
+            entry.speedBpm = null;
+            syncBpmStepperUI();
+            persistQueueEntryPerf(entry, true);
+          }
+        });
+        syncBpmStepperUI();
+        bpmStepper.append(bpmDecBtn, bpmValBtn, bpmIncBtn);
+
+        ctrlWrap.append(keyStepper, bpmStepper);
+        [ctrlWrap].forEach((s) => {
           s.addEventListener('mousedown', _stopBubble);
           s.addEventListener('touchstart', _stopBubble, { passive: true });
           s.addEventListener('click', _stopBubble);
         });
 
-        keySel.addEventListener('change', () => {
-          entry.pitchSemitones = Number(keySel.value) || 0;
-          persistQueueEntryPerf(entry);
-        });
-        spdSel.addEventListener('change', () => {
-          const v = Number(spdSel.value);
-          entry.speedBpm = (v === nativeBpm) ? null : v;
-          persistQueueEntryPerf(entry);
-        });
-
-        meta.appendChild(ctrlWrap);
-        leftWrap.append(grip, meta);
-
         const btns = document.createElement('div');
-        btns.style.display = 'flex';
-        btns.style.gap = '4px';
-        btns.style.flexShrink = '0';
+        btns.className = 'live-queue-actions';
 
         const upBtn = document.createElement('button');
         upBtn.className = 'btn-sm guard';
@@ -9170,7 +9861,8 @@
         });
 
         btns.append(upBtn, dnBtn, cueBtn, playNowBtn, rmBtn);
-        row.append(leftWrap, btns);
+        topRow.append(leftWrap, btns);
+        row.append(topRow, ctrlWrap);
         el.appendChild(row);
       });
       applyStageLockUI();
@@ -9924,8 +10616,9 @@
     });
 
     document.getElementById('sfxRouteBtn').addEventListener('click', (e) => {
-      state.sfxRoute = state.sfxRoute === 'L' ? 'LR' : 'L';
-      e.currentTarget.textContent = state.sfxRoute === 'L' ? 'OUT: L' : 'OUT: L+R';
+      const musicSide = state.clickChannel === 'L' ? 'R' : 'L';
+      state.sfxRoute = state.sfxRoute === 'LR' ? musicSide : 'LR';
+      e.currentTarget.textContent = state.sfxRoute === 'LR' ? 'OUT: L+R' : `OUT: ${state.sfxRoute}`;
       applySfxGains();
       try { rewireActiveSfxVoices(); } catch (_) {}
       syncAllMixerSlidersUI();
@@ -10463,19 +11156,12 @@
       const rawSw = typeof mm.percSwing === 'number' ? mm.percSwing : 50;
       state.percSwing = rawSw < 50 ? Math.round(50 + (rawSw / 75) * 25) : Math.max(50, Math.min(75, rawSw));
       state.percSwingBase = (mm.percSwingBase === '8' || mm.percSwingBase === '16') ? mm.percSwingBase : '16';
-      state.percBars = mm.percBars === 2 ? 2 : 1;
+      state.percBars = [1, 2, 4, 8].includes(mm.percBars) ? mm.percBars : 1;
       state.activeStepLength = getPercTotalSteps();
       state.editingSeqBar = 0;
       state.seqStepIndex = 0;
       syncPercGrooveControlsUI();
-      stepLen16Btn.classList.toggle('btn-on', state.percBars === 1);
-      stepLen32Btn.classList.toggle('btn-on', state.percBars === 2);
-      const is2Bar = state.percBars === 2;
-      seqPageBar1Btn.style.display = is2Bar ? '' : 'none';
-      seqPageBar2Btn.style.display = is2Bar ? '' : 'none';
-      copyBar1To2Btn.style.display = is2Bar ? '' : 'none';
-      seqPageBar1Btn.classList.add('btn-on');
-      seqPageBar2Btn.classList.remove('btn-on');
+      syncPercBarButtonsUI();
     }
 
     async function savePercPresetMetaToDB(key) {
@@ -10721,7 +11407,8 @@
         if (beat >= state.beatsPerBar) { beat = 0; barNum += 1; }
       }
       const stepInBar = Math.round((beat / state.beatsPerBar) * g.stepsPerBar) % g.stepsPerBar;
-      const barOffset = state.percBars === 2 ? ((barNum - 1) % 2) * g.stepsPerBar : 0;
+      const bars = [1, 2, 4, 8].includes(state.percBars) ? state.percBars : 1;
+      const barOffset = bars > 1 ? ((barNum - 1) % bars) * g.stepsPerBar : 0;
       state.seqStepIndex = (barOffset + stepInBar) % total;
       state.nextSeqStepTime = beatTime;
       seqUiQueue.length = 0;
@@ -10811,8 +11498,8 @@
     if (dataSpeedSelectEl) {
       dataSpeedSelectEl.addEventListener('change', (e) => setDataSpeedBpmDelta(Number(e.target.value)));
     }
-    document.getElementById('resetPitchBtn').addEventListener('click', () => setPitchSemitones(0));
-    document.getElementById('resetSpeedBtn').addEventListener('click', () => setDataSpeedBpmDelta(0));
+    document.getElementById('resetPitchBtn')?.addEventListener('click', () => setPitchSemitones(0));
+    document.getElementById('resetSpeedBtn')?.addEventListener('click', () => setDataSpeedBpmDelta(0));
     populateDataSpeedDropdown();
 
     function updatePlaybackRateIfPlaying() {
@@ -10915,6 +11602,15 @@
           tsSelectEl.appendChild(opt);
         }
         tsSelectEl.value = currentTs;
+      }
+      document.querySelectorAll('[data-quick-ts]').forEach((btn) => {
+        const isAct = btn.dataset.quickTs === currentTs;
+        btn.classList.toggle('active', isAct);
+        btn.setAttribute('aria-pressed', String(isAct));
+      });
+      if (tsSelectEl) {
+        const isQuickTs = ['4/4', '3/4', '6/8'].includes(currentTs);
+        tsSelectEl.classList.toggle('is-active', !isQuickTs);
       }
       document.getElementById('beatsInput').value = state.beatsPerBar;
       document.getElementById('unitSelect').value = String(state.beatUnit);
@@ -12177,7 +12873,33 @@
       if (lbl) lbl.textContent = pat.name;
       const sel = document.getElementById('subSelect');
       if (sel && sel.value !== displayKey) sel.value = displayKey;
+      document.querySelectorAll('[data-quick-sub]').forEach((btn) => {
+        const isAct = btn.dataset.quickSub === displayKey;
+        btn.classList.toggle('active', isAct);
+        btn.setAttribute('aria-pressed', String(isAct));
+      });
+      if (sel) {
+        const isQuickSub = ['quarter', 'eighth', 'triplet'].includes(displayKey);
+        sel.classList.toggle('is-active', !isQuickSub);
+      }
     }
+
+    document.querySelectorAll('[data-quick-ts]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sel = document.getElementById('tsSelect');
+        if (!sel) return;
+        sel.value = btn.dataset.quickTs;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
+    document.querySelectorAll('[data-quick-sub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sel = document.getElementById('subSelect');
+        if (!sel) return;
+        sel.value = btn.dataset.quickSub;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
 
     const subSelectEl = document.getElementById('subSelect');
     if (subSelectEl) {
@@ -12279,12 +13001,30 @@
       ['percGainLSlider'].forEach((id) => { const e = document.getElementById(id); if (e) e.dataset.defaultValue = percLDef; });
       ['percGainRSlider'].forEach((id) => { const e = document.getElementById(id); if (e) e.dataset.defaultValue = percRDef; });
 
+      const routingSummaryL = document.getElementById('routingSummaryL');
+      const routingSummaryR = document.getElementById('routingSummaryR');
+      if (routingSummaryL && routingSummaryR) {
+        if (side === 'L') {
+          routingSummaryL.textContent = 'APP METRONOME · DATA CLICK';
+          routingSummaryR.textContent = 'DATA MUSIC · PERCUSSION · MPC PAD';
+        } else {
+          routingSummaryL.textContent = 'DATA MUSIC · PERCUSSION · MPC PAD';
+          routingSummaryR.textContent = 'APP METRONOME · DATA CLICK';
+        }
+      }
+      const autoLinkBadgeEl = document.getElementById('autoLinkBadge');
+      if (autoLinkBadgeEl) {
+        autoLinkBadgeEl.textContent = side === 'L' ? 'METRO → L · PERC → R' : 'METRO → R · PERC → L';
+      }
+
       if (resetFaders) {
         state.gainL = side === 'L' ? 1.0 : 0.0;
         state.gainR = side === 'R' ? 1.0 : 0.0;
         state.percGainL = side === 'R' ? 1.0 : 0.0;
         state.percGainR = side === 'L' ? 1.0 : 0.0;
-        state.sfxRoute = side === 'R' ? 'L' : 'LR';
+        state.sfxRoute = side === 'R' ? 'L' : 'R';
+        const sfxBtn = document.getElementById('sfxRouteBtn');
+        if (sfxBtn) sfxBtn.textContent = state.sfxRoute === 'LR' ? 'OUT: L+R' : `OUT: ${state.sfxRoute}`;
         applyClickGains();
         applyPercGains();
         if (typeof applySfxGains === 'function') applySfxGains();
@@ -12597,7 +13337,9 @@
         state.percSwing = prefs.percSwing < 50 ? Math.round(50 + (prefs.percSwing / 75) * 25) : Math.max(50, Math.min(75, prefs.percSwing));
       }
       if (prefs.percSwingBase === '8' || prefs.percSwingBase === '16') state.percSwingBase = prefs.percSwingBase;
-        if (prefs.percBars === 1 || prefs.percBars === 2) state.percBars = prefs.percBars;
+        if ([1, 2, 4, 8].includes(prefs.percBars)) state.percBars = prefs.percBars;
+        else if (prefs.activeStepLength === 128) state.percBars = 8;
+        else if (prefs.activeStepLength === 64) state.percBars = 4;
         else if (prefs.activeStepLength === 32) state.percBars = 2;
         state.activeStepLength = getPercTotalSteps();
         if (typeof prefs.tempoMapEnabled === 'boolean') state.tempoMapEnabled = prefs.tempoMapEnabled;
@@ -12607,7 +13349,8 @@
         if (typeof prefs.nextCueBpm === 'number') state.nextCueBpm = Math.max(30, Math.min(280, Math.round(prefs.nextCueBpm)));
         if (typeof prefs.nextCueTs === 'string') state.nextCueTs = prefs.nextCueTs;
         if (typeof prefs.sfxGain === 'number') state.sfxGain = prefs.sfxGain;
-        if (typeof prefs.sfxRoute === 'string') state.sfxRoute = prefs.sfxRoute === 'L' ? 'L' : 'LR';
+        if (typeof prefs.sfxIemGain === 'number') state.sfxIemGain = prefs.sfxIemGain;
+        if (typeof prefs.sfxRoute === 'string' && ['L', 'R', 'LR'].includes(prefs.sfxRoute)) state.sfxRoute = prefs.sfxRoute;
         if (typeof prefs.sfxFullLevel === 'boolean') state.sfxFullLevel = prefs.sfxFullLevel;
         if (typeof prefs.masterOutGain === 'number') state.masterOutGain = Math.max(0, Math.min(2, prefs.masterOutGain));
         // Migrate the old limiter default (-1.0 dB threshold) that made everything sound compressed.
@@ -12677,7 +13420,7 @@
       updateNextUpBannerUI();
       document.getElementById('sfxGainSlider').value = state.sfxGain;
       document.getElementById('sfxGainVal').textContent = `${Math.round(state.sfxGain * 100)}%`;
-      document.getElementById('sfxRouteBtn').textContent = state.sfxRoute === 'L' ? 'OUT: L' : 'OUT: L+R';
+      document.getElementById('sfxRouteBtn').textContent = state.sfxRoute === 'LR' ? 'OUT: L+R' : `OUT: ${state.sfxRoute}`;
 
       const _phSlider = document.getElementById('percHumanSlider');
       const _phVal = document.getElementById('percHumanVal');
@@ -12717,13 +13460,7 @@
       } catch (_) {}
 
       syncPercGrooveControlsUI();
-      stepLen8Btn.classList.toggle('btn-on', false);
-      stepLen16Btn.classList.toggle('btn-on', state.percBars === 1);
-      stepLen32Btn.classList.toggle('btn-on', state.percBars === 2);
-      const is2BarBoot = state.percBars === 2;
-      seqPageBar1Btn.style.display = is2BarBoot ? '' : 'none';
-      seqPageBar2Btn.style.display = is2BarBoot ? '' : 'none';
-      copyBar1To2Btn.style.display = is2BarBoot ? '' : 'none';
+      syncPercBarButtonsUI();
 
       refreshMetroSlotUI();
       updateDataProgressMeter();
@@ -13932,12 +14669,24 @@
   const canvas = $('scEqCanvas');
   if (!canvas) return;
 
-  const BUSES = ['perc', 'data', 'dataclick', 'metro', 'sfx'];
-  const BUS_LABELS = { perc: 'PERC', data: 'DATA', dataclick: 'DATA CLICK', metro: 'METRO', sfx: 'SFX' };
+  const BUSES = ['data', 'dataclick', 'sfx', 'sfxiem', 'perc', 'metro'];
+  const EQ_TARGETS = ['data', 'dataclick', 'sfx', 'sfxiem', 'perc', 'metro', 'reverb', 'master'];
+  const BUS_LABELS = { data: 'DATA', dataclick: 'CLICK', sfx: 'PAD PA', sfxiem: 'PAD IEM', perc: 'PERC', metro: 'METRO', reverb: 'REVERB', master: 'MAIN PA' };
+  const BUS_FULL_LABELS = {
+    data: 'DATA TRACK · MUSIC (PA)',
+    dataclick: 'DATA TRACK · CLICK (IEM)',
+    sfx: 'MPC PAD · PA SPEAKERS',
+    sfxiem: 'MPC PAD · IN-EAR (IEM)',
+    perc: 'APP LIVE · PERCUSSION (PA)',
+    metro: 'APP LIVE · METRONOME (IEM)',
+    reverb: 'FX RETURN · REVERB (PA)',
+    master: 'MAIN OUT · MASTER EQ (PA)'
+  };
+  const BUS_ZONES = { data: 'data', dataclick: 'data', sfx: 'pad', sfxiem: 'pad', perc: 'perc', metro: 'metro', reverb: 'reverb', master: 'master' };
   const BAND_DEFAULTS = [
     { type: 'lowshelf',  freq: 80,   q: 0.7, gain: 0 },
-    { type: 'peaking',   freq: 350,  q: 1.4, gain: 0 },
-    { type: 'peaking',   freq: 2500, q: 1.4, gain: 0 },
+    { type: 'peaking',   freq: 350,  q: 1.0, gain: 0 },
+    { type: 'peaking',   freq: 2500, q: 1.0, gain: 0 },
     { type: 'highshelf', freq: 8000, q: 0.7, gain: 0 }
   ];
   const BAND_FREQ_EL = [['scEqFreq0','scEqFreqVal0'], ['scEqFreq1','scEqFreqVal1'], ['scEqFreq2','scEqFreqVal2'], ['scEqFreq3','scEqFreqVal3']];
@@ -13949,10 +14698,10 @@
 
   // Stage EQ presets (ported from Rhythm Box drum-EQ) — applied to the currently-edited bus
   const STAGE_EQ_PRESETS = {
-    flat: { hpfEnabled: false, hpfFreq: 80, eqBypass: false, eq: [
+    flat: { hpfEnabled: false, hpfFreq: 30, eqBypass: false, eq: [
       { enabled: true, type: 'lowshelf',  freq: 80,    gain: 0,    q: 0.7 },
-      { enabled: true, type: 'peaking',   freq: 400,   gain: 0,    q: 1.4 },
-      { enabled: true, type: 'peaking',   freq: 2500,  gain: 0,    q: 1.4 },
+      { enabled: true, type: 'peaking',   freq: 350,   gain: 0,    q: 1.0 },
+      { enabled: true, type: 'peaking',   freq: 2500,  gain: 0,    q: 1.0 },
       { enabled: true, type: 'highshelf', freq: 8000,  gain: 0,    q: 0.7 }
     ] },
     kick_punch: { hpfEnabled: true, hpfFreq: 30, eqBypass: false, eq: [
@@ -13987,7 +14736,7 @@
     ] }
   };
 
-  if (!state.busPan) state.busPan = { perc: 0, data: 0, dataclick: 0, metro: 0, sfx: 0 };
+  if (!state.busPan) state.busPan = { data: 0, dataclick: 0, sfx: 0, sfxiem: 0, perc: 0, metro: 0 };
 
   let curBus = 'perc';
   let masterOn = true;
@@ -14017,21 +14766,21 @@
     if (!scBusEq[id]) {
       scBusEq[id] = {
         on: false,
-        hpfEnabled: false, hpfFreq: 80, hpfSlope: 12,
+        hpfEnabled: false, hpfFreq: 30, hpfSlope: 12,
         lpfEnabled: false, lpfFreq: 18000, lpfSlope: 12,
         bands: BAND_DEFAULTS.map((d) => ({ type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true }))
       };
     } else {
       const s = scBusEq[id];
       if (typeof s.hpfEnabled !== 'boolean') s.hpfEnabled = false;
-      if (!Number.isFinite(s.hpfFreq)) s.hpfFreq = 80;
+      if (!Number.isFinite(s.hpfFreq)) s.hpfFreq = 30;
       s.hpfSlope = normalizeCutSlope(s.hpfSlope);
       if (typeof s.lpfEnabled !== 'boolean') s.lpfEnabled = false;
       if (!Number.isFinite(s.lpfFreq)) s.lpfFreq = 18000;
       s.lpfSlope = normalizeCutSlope(s.lpfSlope);
     }
   }
-  BUSES.forEach(ensureBusEq);
+  EQ_TARGETS.forEach(ensureBusEq);
 
   /* ---------------- REVERB SEND MODE (channel faders become send sliders) ---------------- */
   let _scRevSendMode = false;
@@ -14053,7 +14802,7 @@
     BUSES.forEach((id) => {
       const f = $('scCtlFader-' + id), db = $('scDb-' + id);
       if (_scRevSendMode) {
-        if (id === 'dataclick') {
+        if (id === 'dataclick' || id === 'sfxiem' || id === 'metro') {
           if (f) { f.min = '0'; f.max = '1'; f.step = '0.01'; f.value = '0'; f.disabled = true; }
           if (db) db.textContent = 'OFF';
         } else {
@@ -14062,7 +14811,7 @@
         }
       } else {
         const v = scGain[id] != null ? scGain[id] : 1;
-        if (f) { f.disabled = false; f.min = '0'; f.max = '1.5'; f.step = '0.01'; f.value = String(v); }
+        if (f) { f.disabled = false; f.min = '0'; f.max = '2.0'; f.step = '0.01'; f.value = String(v); }
         if (db) db.textContent = scDb(v);
       }
       // Reflect the disabled state on the custom fader immediately (pointer lock + styling).
@@ -14077,7 +14826,7 @@
 
   /* ---------------- Channel strip faders / mute / solo / pan ---------------- */
   function setBusLevel(id, val) {
-    const v = Math.max(0, Math.min(1.5, Number(val) || 0));
+    const v = Math.max(0, Math.min(2.0, Number(val) || 0));
     const pan = state.busPan[id] || 0;
     if (id === 'data') { state[getDataMusicStateKey()] = v; try { applyDataGains(); } catch (_) {} }
     else if (id === 'dataclick') { state[getDataClickStateKey()] = v; try { applyDataGains(); } catch (_) {} }
@@ -14098,12 +14847,16 @@
       else if ((state.clickChannel === 'R')) ratioL = 1; else ratioR = 1;
       let L = v * ratioL, R = v * ratioR;
       if (pan > 0) L *= (1 - pan); else if (pan < 0) R *= (1 + pan);
-      state.percGainL = Math.max(0, Math.min(1.5, L));
-      state.percGainR = Math.max(0, Math.min(1.5, R));
+      state.percGainL = Math.max(0, Math.min(2.0, L));
+      state.percGainR = Math.max(0, Math.min(2.0, R));
       try { applyPercGains(); } catch (_) {}
     }
     else if (id === 'sfx') {
       state.sfxGain = v;
+      try { applySfxGains(); } catch (_) {}
+    }
+    else if (id === 'sfxiem') {
+      state.sfxIemGain = v;
       try { applySfxGains(); } catch (_) {}
     }
   }
@@ -14128,7 +14881,7 @@
     if (f) f.value = String(scGain[id] != null ? scGain[id] : 1);
     f?.addEventListener('input', () => {
       if (_scRevSendMode) {
-        if (id === 'dataclick') { f.value = '0'; return; }
+        if (id === 'dataclick' || id === 'sfxiem' || id === 'metro') { f.value = '0'; return; }
         state.busRev[id] = Number(f.value);
         if (!state.revOn && state.busRev[id] > 0) scEnableRevReturn();
         try { scApplyRevAll(); } catch (_) {}
@@ -14172,10 +14925,15 @@
     const lbl = BUS_LABELS[curBus] || curBus;
     const t = $('scActiveTargetName'); if (t) t.textContent = lbl;
     const tg = $('scEqTargetTag'); if (tg) tg.textContent = lbl;
+    const fullWrap = $('scEqActiveChannelFull');
+    const fullTxt = $('scEqActiveChannelFullText');
+    if (fullWrap) fullWrap.dataset.zone = BUS_ZONES[curBus] || 'perc';
+    if (fullTxt) fullTxt.textContent = BUS_FULL_LABELS[curBus] || lbl;
     const sel = $('scEqBusSel'); if (sel) sel.value = curBus;
     document.querySelectorAll('[data-sc-bus]').forEach((p) => p.classList.toggle('active', p.dataset.scBus === curBus));
     document.querySelectorAll('.fader-strip[data-bus]').forEach((s) => s.classList.toggle('is-selected', s.dataset.bus === curBus));
-    $('scMasterStrip')?.classList.remove('is-selected');
+    $('scFxReverbStrip')?.classList.toggle('is-selected', curBus === 'reverb');
+    $('scMasterStrip')?.classList.toggle('is-selected', curBus === 'master');
     const pan = $('scBusPan'); if (pan) pan.value = String(state.busPan[curBus] || 0);
     const pv = $('scBusPanVal'); if (pv) pv.textContent = (state.busPan[curBus] || 0) < -0.02 ? 'L' : (state.busPan[curBus] || 0) > 0.02 ? 'R' : 'C';
     const rev = $('scBusRev'); if (rev) rev.value = String(state.busRev[curBus] || 0);
@@ -14190,18 +14948,21 @@
     if (!rtaAnalyserNode) return;
     _rtaTapped.forEach((n) => { if (n) try { n.disconnect(rtaAnalyserNode); } catch (_) {} });
     _rtaTapped = [];
-    try { if (masterOutGain) masterOutGain.disconnect(rtaAnalyserNode); } catch (_) {}
+    try { if (mergerNode) mergerNode.disconnect(rtaAnalyserNode); } catch (_) {}
     const map = {
       data: scGetBusPostNodes('data'),
       dataclick: scGetBusPostNodes('dataclick'),
       metro: scGetBusPostNodes('metro'),
       perc: scGetBusPostNodes('perc'),
-      sfx: scGetBusPostNodes('sfx')
+      sfx: scGetBusPostNodes('sfx'),
+      sfxiem: scGetBusPostNodes('sfxiem'),
+      reverb: scGetBusPostNodes('reverb'),
+      master: scGetBusPostNodes('master')
     };
-    const nodes = (target === 'master' || !map[target] || !map[target].length) ? [masterOutGain] : map[target];
+    const nodes = (target === 'main_all' || !map[target] || !map[target].length) ? [mergerNode] : map[target];
     nodes.forEach((n) => { if (!n) return; try { n.connect(rtaAnalyserNode); _rtaTapped.push(n); } catch (_) {} });
   }
-  const switchRtaSource = (followBus) => { _rtaFollowBus = followBus; _rtaTarget = followBus ? curBus : 'master'; setRtaSource(_rtaTarget); syncRtaSourceBtn(); };
+  const switchRtaSource = (followBus) => { _rtaFollowBus = followBus; _rtaTarget = followBus ? curBus : 'main_all'; setRtaSource(_rtaTarget); syncRtaSourceBtn(); };
   function syncRtaSourceBtn() {
     const b = $('scRtaSourceBtn');
     if (!b) return;
@@ -14213,14 +14974,16 @@
   document.querySelectorAll('[data-sc-bus]').forEach((p) => p.addEventListener('click', () => { curBus = p.dataset.scBus; curBus = BUSES.includes(curBus) ? curBus : 'perc'; syncBusTarget(); if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); } }));
   document.querySelectorAll('[data-sc-sel]').forEach((b) => b.addEventListener('click', () => { curBus = b.dataset.scSel; curBus = BUSES.includes(curBus) ? curBus : 'perc'; syncBusTarget(); if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); } }));
   $('scEqBusSel')?.addEventListener('change', (e) => { curBus = e.target.value; curBus = BUSES.includes(curBus) ? curBus : 'perc'; syncBusTarget(); if (_rtaFollowBus) { _rtaTarget = curBus; setRtaSource(_rtaTarget); } });
-  // MAIN OUT can be selected directly (it used to be a dead button that also stayed highlighted).
+  // FX REVERB & MAIN OUT (PA) can be selected directly to edit their 4-Band EQ + HPF/LPF.
+  $('scSelectReverb')?.addEventListener('click', () => {
+    curBus = 'reverb';
+    syncBusTarget();
+    if (_rtaFollowBus) { _rtaTarget = 'reverb'; setRtaSource('reverb'); }
+  });
   $('scSelectMaster')?.addEventListener('click', () => {
-    document.querySelectorAll('.fader-strip[data-bus]').forEach((s) => s.classList.remove('is-selected'));
-    $('scMasterStrip')?.classList.add('is-selected');
-    _rtaFollowBus = false;
-    _rtaTarget = 'master';
-    setRtaSource('master');
-    syncRtaSourceBtn();
+    curBus = 'master';
+    syncBusTarget();
+    if (_rtaFollowBus) { _rtaTarget = 'master'; setRtaSource('master'); }
   });
 
   $('scBusPan')?.addEventListener('input', () => {
@@ -14257,8 +15020,8 @@
     const eo = $('scEqOnBtn');
     if (eo) { eo.setAttribute('aria-pressed', String(on)); eo.textContent = on ? 'EQ: ON' : 'EQ: OFF'; eo.classList.toggle('is-on', on); eo.classList.toggle('btn-eq-on', on); }
     const hB = $('btnStageHpf'); if (hB) { hB.textContent = s.hpfEnabled ? 'HPF: ON' : 'HPF: OFF'; hB.classList.toggle('is-on', !!s.hpfEnabled); }
-    const hR = $('rngStageHpfFreq'); if (hR) hR.value = String(Math.round(s.hpfFreq || 80));
-    const hV = $('valStageHpfFreq'); if (hV) hV.textContent = fmtFreq(s.hpfFreq || 80);
+    const hR = $('rngStageHpfFreq'); if (hR) hR.value = String(Math.round(s.hpfFreq || 30));
+    const hV = $('valStageHpfFreq'); if (hV) hV.textContent = fmtFreq(s.hpfFreq || 30);
     const hS = $('selStageHpfSlope'); if (hS) hS.value = String(normalizeCutSlope(s.hpfSlope));
     const lB = $('btnStageLpf'); if (lB) { lB.textContent = s.lpfEnabled ? 'LPF: ON' : 'LPF: OFF'; lB.classList.toggle('is-on', !!s.lpfEnabled); }
     const lR = $('rngStageLpfFreq'); if (lR) lR.value = String(Math.round(s.lpfFreq || 18000));
@@ -14346,7 +15109,7 @@
   });
   $('rngStageHpfFreq')?.addEventListener('input', () => {
     const s = scBusEq[curBus]; if (!s) return;
-    s.hpfFreq = parseInt($('rngStageHpfFreq').value, 10) || 80;
+    s.hpfFreq = parseInt($('rngStageHpfFreq').value, 10) || 30;
     s.hpfEnabled = true; scEqHydrated = true;
     const v = $('valStageHpfFreq'); if (v) v.textContent = fmtFreq(s.hpfFreq);
     const b = $('btnStageHpf'); if (b) { b.textContent = 'HPF: ON'; b.classList.add('is-on'); }
@@ -14397,7 +15160,7 @@
     sel.value = '';
     const s = scBusEq[curBus]; if (!s || !p) return;
     s.hpfEnabled = Boolean(p.hpfEnabled);
-    s.hpfFreq = p.hpfFreq ?? 80;
+    s.hpfFreq = p.hpfFreq ?? 30;
     s.hpfSlope = normalizeCutSlope(p.hpfSlope ?? 12);
     s.lpfEnabled = Boolean(p.lpfEnabled);
     s.lpfFreq = p.lpfFreq ?? 18000;
@@ -14413,7 +15176,7 @@
     if (!s) return;
     s.bands = BAND_DEFAULTS.map((d) => ({ type: d.type, freq: d.freq, Q: d.q, gain: d.gain, enabled: true }));
     s.on = false; scEqHydrated = true;
-    s.hpfEnabled = false; s.hpfFreq = 80; s.hpfSlope = 12;
+    s.hpfEnabled = false; s.hpfFreq = 30; s.hpfSlope = 12;
     s.lpfEnabled = false; s.lpfFreq = 18000; s.lpfSlope = 12;
     try { scApplyBusEq(curBus); } catch (_) {}
     loadEqUI(); syncEqLed();
@@ -14422,7 +15185,7 @@
   });
   $('btnScEqFlat')?.addEventListener('click', () => $('scEqFlatBtn') && $('scEqFlatBtn').click());
   function syncEqLed() {
-    ['perc','data','dataclick','metro','sfx'].forEach((k) => {
+    EQ_TARGETS.forEach((k) => {
       const led = $('scEqLed-' + k);
       if (led) led.classList.toggle('is-active', !!(scBusEq[k] && scBusEq[k].on));
     });
@@ -14484,7 +15247,7 @@
   }
 
   attachInlineEqEdit($('valStageHpfFreq'),
-    () => Math.round((curEqCfg() || {}).hpfFreq || 80),
+    () => Math.round((curEqCfg() || {}).hpfFreq || 30),
     (raw) => {
       const hz = parseTypedFreqHz(raw);
       if (!Number.isFinite(hz)) return;
@@ -14631,11 +15394,14 @@
     // NOTE: `|| 1` turned a legitimate 0 (fader at -∞) into full scale. Use a nullish check so
     // pulling MAIN OUT all the way down really mutes the mix instead of slamming back to 0 dB.
     const g = Number(state.masterOutGain);
-    return Number.isFinite(g) ? Math.max(0, Math.min(1.5, g)) : 1;
+    return Number.isFinite(g) ? Math.max(0, Math.min(2.0, g)) : 1;
   }
   function setMaster() {
-    if (!masterOutGain) return;
-    try { masterOutGain.gain.setTargetAtTime(masterOn ? getMasterGain() : 0, audioCtx.currentTime, 0.006); } catch (_) {}
+    if (!audioCtx || (!masterOutGainL && !masterOutGainR)) return;
+    const target = masterOn ? getMasterGain() : 0;
+    const now = audioCtx.currentTime;
+    try { if (masterOutGainL) masterOutGainL.gain.setTargetAtTime(target, now, 0.006); } catch (_) {}
+    try { if (masterOutGainR) masterOutGainR.gain.setTargetAtTime(target, now, 0.006); } catch (_) {}
   }
 
   function syncLimiterUI() {
@@ -14677,16 +15443,17 @@
   }
   $('scMasterPower')?.addEventListener('click', () => {
     masterOn = !masterOn;
-    const p = $('scMasterPower'); if (p) { p.classList.toggle('is-on', masterOn); p.textContent = masterOn ? 'ON' : 'OFF'; }
+    const p = $('scMasterPower'); if (p) { p.classList.toggle('is-on', masterOn); p.textContent = masterOn ? 'MASTER: ON' : 'MASTER: OFF'; }
     setMaster();
   });
   $('btnScMasterReset')?.addEventListener('click', () => {
+    if (!window.confirm('รีเซ็ต Fader ทุกช่อง, Mute/Solo, Master, Limiter และ Reverb กลับค่าเริ่มต้นทั้งหมดหรือไม่?')) return;
     // Reset also clears MUTE/SOLO, otherwise a forgotten solo keeps other channels silent.
     scSolo = null;
     BUSES.forEach((k) => { scMute[k] = false; });
     document.querySelectorAll('[data-sc-solo]').forEach((b) => { b.classList.remove('is-solo'); b.setAttribute('aria-pressed', 'false'); });
     document.querySelectorAll('[data-sc-mute]').forEach((b) => { b.classList.remove('is-muted'); b.setAttribute('aria-pressed', 'false'); });
-    [['perc', 1], ['data', 1], ['dataclick', 1], ['metro', 1], ['sfx', 0.85]].forEach(([k, v]) => {
+    [['data', 1], ['dataclick', 1], ['sfx', 1], ['sfxiem', 1], ['perc', 1], ['metro', 1]].forEach(([k, v]) => {
       scGain[k] = v;
       state.busPan[k] = 0;
       if (k === 'perc') { state.percGainL = (state.clickChannel === 'R') ? v : 0; state.percGainR = (state.clickChannel === 'R') ? 0 : v; }
@@ -14697,14 +15464,24 @@
     state.limiterOn = true; state.limiterThresh = 0; state.limiterCeiling = -0.5; // reset returns limiter to ON (transparent default)
     try { applyLimiterSettings(); } catch (_) {}
     syncLimiterUI();
-    const p = $('scMasterPower'); if (p) { p.classList.add('is-on'); p.textContent = 'ON'; }
+    const p = $('scMasterPower'); if (p) { p.classList.add('is-on'); p.textContent = 'MASTER: ON'; }
     const mf2 = $('scMasterFader'); if (mf2) mf2.value = '1';
     const md = $('scMasterDb'); if (md) md.textContent = '0.0 dB';
     setMaster();
-    const rs = $('scRevReturn'); if (rs) rs.value = '0.5';
-    const rrv = $('scRevReturnVal'); if (rrv) rrv.textContent = '50%';
+    state.revOn = false;
+    state.revMuted = false;
     state.revAmount = 0.5;
-    try { scSetRevWet(); } catch (_) {}
+    state.revDecay = 1.6;
+    if (state.busRev) BUSES.forEach((k) => { state.busRev[k] = 0; });
+    try { rebuildReverbImpulse(state.revDecay); } catch (_) {}
+    try { scApplyRevAll(); } catch (_) {}
+    try { syncReverbUI(); } catch (_) {}
+    try { scSyncFaderUIMode(); } catch (_) {}
+    scActiveSceneId = null;
+    try { persistScScenes(); } catch (_) {}
+    try { scUpdateSceneButtonUI(); } catch (_) {}
+    try { renderScSceneList(); } catch (_) {}
+    try { closeScSceneModal(); } catch (_) {}
     syncBusTarget();
     try { persistConsolePreferences(); } catch (_) {}
   });
@@ -14740,7 +15517,7 @@
     if (bypassed) return db;
     const bands = (s && s.bands) || [];
     const hpfStages = (!bypassed && s.hpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.hpfSlope)] || []) : [];
-    const hpfBase = Math.max(20, Math.min(500, Number(s.hpfFreq) || 80));
+    const hpfBase = Math.max(20, Math.min(500, Number(s.hpfFreq) || 30));
     const lpfStages = (!bypassed && s.lpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.lpfSlope)] || []) : [];
     const lpfBase = Math.max(1000, Math.min(20000, Number(s.lpfFreq) || 18000));
     const NOGAIN = { highpass: 1, lowpass: 1, notch: 1 };
@@ -14779,7 +15556,7 @@
   function scEqNode(idx) {
     const s = scBusEq[curBus] || {};
     if (idx >= 0 && idx < 4) return { kind: 'band', idx, b: (s.bands && s.bands[idx]) };
-    if (idx === 4) return { kind: 'cut', which: 'hpf', key: 'hpfFreq', slope: 'hpfSlope', en: 'hpfEnabled', def: 80, min: 20, max: 500 };
+    if (idx === 4) return { kind: 'cut', which: 'hpf', key: 'hpfFreq', slope: 'hpfSlope', en: 'hpfEnabled', def: 30, min: 20, max: 500 };
     if (idx === 5) return { kind: 'cut', which: 'lpf', key: 'lpfFreq', slope: 'lpfSlope', en: 'lpfEnabled', def: 18000, min: 1000, max: 20000 };
     return null;
   }
@@ -14796,7 +15573,7 @@
       consider(i, bx, eqDbToY(nodeDb));
     });
     // HPF / LPF draggable points on the zero line
-    consider(4, eqFreqToX(Number(s.hpfFreq) || 80), eqDbToY(0));
+    consider(4, eqFreqToX(Number(s.hpfFreq) || 30), eqDbToY(0));
     consider(5, eqFreqToX(Number(s.lpfFreq) || 18000), eqDbToY(0));
     return bestIdx;
   }
@@ -15141,12 +15918,18 @@
       return;
     }
     try {
-      ['perc','data','dataclick','metro','sfx'].forEach((id) => {
+      BUSES.forEach((id) => {
         let peak = 0;
         if (id === 'data') {
           peak = analyserLevel(getDataMusicAnalyser());
         } else if (id === 'dataclick') {
           peak = analyserLevel(getDataClickAnalyser());
+        } else if (id === 'sfx') {
+          const ana = meterAnalysers && (isClickOnLeft() ? meterAnalysers.sfxR : meterAnalysers.sfxL);
+          peak = analyserLevel(ana);
+        } else if (id === 'sfxiem') {
+          const ana = meterAnalysers && (isClickOnLeft() ? meterAnalysers.sfxL : meterAnalysers.sfxR);
+          peak = analyserLevel(ana);
         } else {
           const al = meterAnalysers && meterAnalysers[id + 'L'];
           const ar = meterAnalysers && meterAnalysers[id + 'R'];
@@ -15200,17 +15983,17 @@
   });
 
   /* ---------------- init ---------------- */
-  BUSES.forEach((k) => { ensureBusEq(k); try { scApplyBusEq(k); } catch (_) {} });
+  EQ_TARGETS.forEach((k) => { ensureBusEq(k); try { scApplyBusEq(k); } catch (_) {} });
   syncBusTarget();
   syncEqLed();
   syncRtaSourceBtn();
-  setMaster();
-  syncReverbUI();
+  try { setMaster(); } catch (_) {}
+  try { syncReverbUI(); } catch (_) {}
   window.__scGetLevels = function () {
-    return { data: scGain.data, dataclick: scGain.dataclick, metro: scGain.metro, perc: scGain.perc, sfx: scGain.sfx };
+    return { data: scGain.data, dataclick: scGain.dataclick, sfx: scGain.sfx, sfxiem: scGain.sfxiem, perc: scGain.perc, metro: scGain.metro };
   };
   window.__scSyncConsole = function () {
-    BUSES.forEach(function (k) { ensureBusEq(k); try { scApplyBusEq(k); } catch (_) {} });
+    EQ_TARGETS.forEach(function (k) { ensureBusEq(k); try { scApplyBusEq(k); } catch (_) {} });
     try { scApplyAllBusMuteSolo(); } catch (_) {}
     syncBusTarget();
     syncEqLed();
@@ -15228,11 +16011,12 @@
     scGain.dataclick = Math.max(0, Number(state[getDataClickStateKey()]) || 0);
     scGain.perc = Math.max(0, Number(state.percGainL) || 0, Number(state.percGainR) || 0);
     scGain.sfx = Math.max(0, Number(state.sfxGain) || 0);
+    scGain.sfxiem = Math.max(0, Number(state.sfxIemGain ?? state.sfxGain) || 0);
     if (savedPos && typeof savedPos === 'object') {
       BUSES.forEach(function (k) {
         const saved = Number(savedPos[k]);
         if (Number.isFinite(saved) && saved > 0.02 && scGain[k] <= 0.001) {
-          scGain[k] = Math.max(0, Math.min(1.5, saved));
+          scGain[k] = Math.max(0, Math.min(2.0, saved));
         }
       });
     }
@@ -15252,5 +16036,268 @@
     }
     try { syncLimiterUI(); } catch (_) {}
   };
+  /* ---------------- MIXER SCENE MANAGER (Save/Recall Venue & Stage Presets) ---------------- */
+  const SC_SCENES_KEY = 'sc_mixer_scenes_v1';
+  let scSavedScenes = [];
+  let scActiveSceneId = null;
+
+  function scCaptureSceneSnapshot(name, existingId = null) {
+    const levels = {};
+    const mutes = {};
+    const pans = {};
+    const revSends = {};
+    BUSES.forEach((k) => {
+      levels[k] = Number.isFinite(scGain[k]) ? scGain[k] : 1;
+      mutes[k] = !!scMute[k];
+      pans[k] = Number.isFinite(state.busPan && state.busPan[k]) ? state.busPan[k] : 0;
+      revSends[k] = Number.isFinite(state.busRev && state.busRev[k]) ? state.busRev[k] : 0;
+    });
+    return {
+      id: existingId || ('scn_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+      name: String(name || 'Untitled Scene').trim(),
+      updatedAt: Date.now(),
+      levels,
+      mutes,
+      solo: scSolo || null,
+      pans,
+      eq: typeof serializeScBusEq === 'function' ? serializeScBusEq() : null,
+      rev: {
+        on: !!state.revOn,
+        muted: !!state.revMuted,
+        amount: Number.isFinite(state.revAmount) ? state.revAmount : 0.5,
+        decay: Number.isFinite(state.revDecay) ? state.revDecay : 1.6,
+        sends: revSends
+      },
+      master: {
+        gain: Number.isFinite(state.masterOutGain) ? state.masterOutGain : 1,
+        on: !!masterOn,
+        limiterOn: state.limiterOn !== false,
+        limiterThresh: Number.isFinite(state.limiterThresh) ? state.limiterThresh : 0,
+        limiterCeiling: Number.isFinite(state.limiterCeiling) ? state.limiterCeiling : -0.5
+      }
+    };
+  }
+
+  function scApplySceneSnapshot(scene) {
+    if (!scene) return;
+    scActiveSceneId = scene.id;
+    scSolo = scene.solo || null;
+    BUSES.forEach((k) => {
+      if (scene.levels && Number.isFinite(scene.levels[k])) scGain[k] = Math.max(0, Math.min(2.0, scene.levels[k]));
+      scMute[k] = !!(scene.mutes && scene.mutes[k]);
+      if (scene.pans && Number.isFinite(scene.pans[k])) state.busPan[k] = scene.pans[k];
+      if (k === 'perc' && scene.levels && Number.isFinite(scene.levels.perc)) {
+        const v = scGain.perc;
+        state.percGainL = (state.clickChannel === 'R') ? v : 0;
+        state.percGainR = (state.clickChannel === 'R') ? 0 : v;
+      }
+    });
+    document.querySelectorAll('[data-sc-mute]').forEach((b) => {
+      const on = !!scMute[b.dataset.scMute];
+      b.classList.toggle('is-muted', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    document.querySelectorAll('[data-sc-solo]').forEach((b) => {
+      const on = b.dataset.scSolo === scSolo;
+      b.classList.toggle('is-solo', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    BUSES.forEach((k) => applyStrip(k));
+
+    if (scene.eq && typeof restoreScBusEq === 'function') {
+      try { restoreScBusEq(scene.eq, true); } catch (_) {}
+      scEqHydrated = true;
+    }
+    if (scene.rev) {
+      state.revOn = !!scene.rev.on;
+      state.revMuted = !!scene.rev.muted;
+      if (Number.isFinite(scene.rev.amount)) state.revAmount = Math.max(0, Math.min(1, scene.rev.amount));
+      if (Number.isFinite(scene.rev.decay)) state.revDecay = Math.max(0.3, Math.min(4.5, scene.rev.decay));
+      if (scene.rev.sends) {
+        BUSES.forEach((k) => {
+          if (k === 'dataclick' || k === 'sfxiem' || k === 'metro') state.busRev[k] = 0;
+          else if (Number.isFinite(scene.rev.sends[k])) state.busRev[k] = Math.max(0, Math.min(1, scene.rev.sends[k]));
+        });
+      }
+      try { rebuildReverbImpulse(state.revDecay); } catch (_) {}
+      try { scApplyRevAll(); } catch (_) {}
+      try { syncReverbUI(); } catch (_) {}
+    }
+    if (scene.master) {
+      if (Number.isFinite(scene.master.gain)) state.masterOutGain = Math.max(0, Math.min(2, scene.master.gain));
+      masterOn = scene.master.on !== false;
+      state.limiterOn = scene.master.limiterOn !== false;
+      if (Number.isFinite(scene.master.limiterThresh)) state.limiterThresh = Math.max(-30, Math.min(0, scene.master.limiterThresh));
+      if (Number.isFinite(scene.master.limiterCeiling)) state.limiterCeiling = Math.max(-12, Math.min(0, scene.master.limiterCeiling));
+      try { applyLimiterSettings(); } catch (_) {}
+      try { syncLimiterUI(); } catch (_) {}
+      const p = $('scMasterPower'); if (p) { p.classList.toggle('is-on', masterOn); p.textContent = masterOn ? 'MASTER: ON' : 'MASTER: OFF'; }
+      const mf = $('scMasterFader'); if (mf) mf.value = String(state.masterOutGain);
+      const md = $('scMasterDb'); if (md) md.textContent = toDb(state.masterOutGain);
+      setMaster();
+    }
+    loadEqUI();
+    syncEqLed();
+    try { scEqSyncSinglePanel(); } catch (_) {}
+    try { scSyncFaderUIMode(); } catch (_) {}
+    try { persistConsolePreferences(); } catch (_) {}
+    scUpdateSceneButtonUI();
+    renderScSceneList();
+  }
+
+  function scUpdateSceneButtonUI() {
+    const btn = $('btnScScenes');
+    if (!btn) return;
+    const active = scSavedScenes.find((s) => s.id === scActiveSceneId);
+    btn.textContent = active ? ('💾 ' + active.name) : '💾 SCENE';
+  }
+
+  async function persistScScenes() {
+    try { await saveSettingToDB(SC_SCENES_KEY, { activeId: scActiveSceneId, scenes: scSavedScenes }); } catch (_) {}
+  }
+
+  function renderScSceneList() {
+    const list = $('scSceneList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!scSavedScenes.length) {
+      list.innerHTML = '<div class="dim-txt" style="padding:16px;text-align:center;font-size:0.82rem;">ยังไม่มีซีนที่บันทึกไว้ — พิมพ์ชื่อสถานที่หรือพรีเซ็ตด้านบนแล้วกด "+ บันทึกซีนใหม่"</div>';
+      return;
+    }
+    scSavedScenes.forEach((sc) => {
+      const row = document.createElement('div');
+      row.className = 'sc-scene-row' + (sc.id === scActiveSceneId ? ' is-active' : '');
+      const info = document.createElement('div');
+      info.className = 'sc-scene-info';
+      const nm = document.createElement('div');
+      nm.className = 'sc-scene-name';
+      nm.textContent = sc.name;
+      const meta = document.createElement('div');
+      meta.className = 'sc-scene-meta';
+      const dt = sc.updatedAt ? new Date(sc.updatedAt).toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      meta.textContent = (sc.id === scActiveSceneId ? '● กำลังใช้งาน · ' : '') + 'อัปเดต ' + dt;
+      info.append(nm, meta);
+
+      const acts = document.createElement('div');
+      acts.className = 'sc-scene-actions';
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'btn-sm btn-go';
+      loadBtn.textContent = 'โหลด';
+      loadBtn.addEventListener('click', () => {
+        scApplySceneSnapshot(sc);
+        persistScScenes();
+        if (typeof notify === 'function') notify('โหลดซีน "' + sc.name + '" แล้ว ✓', 2200);
+        closeScSceneModal();
+      });
+      const updBtn = document.createElement('button');
+      updBtn.type = 'button';
+      updBtn.className = 'btn-sm';
+      updBtn.title = 'บันทึกทับซีนนี้ด้วยค่ามิกเซอร์ปัจจุบัน';
+      updBtn.textContent = 'อัปเดต';
+      updBtn.addEventListener('click', async () => {
+        const idx = scSavedScenes.findIndex((x) => x.id === sc.id);
+        if (idx >= 0) {
+          scSavedScenes[idx] = scCaptureSceneSnapshot(sc.name, sc.id);
+          scActiveSceneId = sc.id;
+          await persistScScenes();
+          scUpdateSceneButtonUI();
+          renderScSceneList();
+          if (typeof notify === 'function') notify('อัปเดตซีน "' + sc.name + '" เรียบร้อย ✓', 2200);
+        }
+      });
+      const renBtn = document.createElement('button');
+      renBtn.type = 'button';
+      renBtn.className = 'btn-sm';
+      renBtn.title = 'ตั้งชื่อซีนใหม่';
+      renBtn.textContent = 'เปลี่ยนชื่อ';
+      renBtn.addEventListener('click', () => {
+        if (info.querySelector('input')) return;
+        const editInp = document.createElement('input');
+        editInp.type = 'text';
+        editInp.maxLength = 48;
+        editInp.value = sc.name;
+        editInp.style.cssText = 'width:100%;min-height:30px;padding:3px 7px;background:var(--well);border:1px solid var(--accent);border-radius:4px;color:var(--ink);font-size:16px;font-weight:700;';
+        const commitRename = async () => {
+          const nextName = editInp.value.trim();
+          if (nextName && nextName !== sc.name) {
+            sc.name = nextName;
+            sc.updatedAt = Date.now();
+            await persistScScenes();
+            scUpdateSceneButtonUI();
+            if (typeof notify === 'function') notify('เปลี่ยนชื่อซีนเป็น "' + nextName + '" แล้ว ✓', 2000);
+          }
+          renderScSceneList();
+        };
+        editInp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') { ev.preventDefault(); commitRename(); }
+          else if (ev.key === 'Escape') { ev.preventDefault(); renderScSceneList(); }
+        });
+        editInp.addEventListener('blur', commitRename);
+        nm.replaceWith(editInp);
+        editInp.focus();
+        editInp.select();
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-sm btn-panic';
+      delBtn.textContent = '×';
+      delBtn.title = 'ลบซีนนี้';
+      delBtn.addEventListener('click', async () => {
+        scSavedScenes = scSavedScenes.filter((x) => x.id !== sc.id);
+        if (scActiveSceneId === sc.id) scActiveSceneId = null;
+        await persistScScenes();
+        scUpdateSceneButtonUI();
+        renderScSceneList();
+        if (typeof notify === 'function') notify('ลบซีน "' + sc.name + '" แล้ว', 1800);
+      });
+      acts.append(loadBtn, updBtn, renBtn, delBtn);
+      row.append(info, acts);
+      list.appendChild(row);
+    });
+  }
+
+  function openScSceneModal() {
+    const m = $('scSceneModal');
+    if (!m) return;
+    renderScSceneList();
+    m.classList.add('open');
+    m.setAttribute('aria-hidden', 'false');
+  }
+  function closeScSceneModal() {
+    const m = $('scSceneModal');
+    if (!m) return;
+    m.classList.remove('open');
+    m.setAttribute('aria-hidden', 'true');
+  }
+  $('btnScScenes')?.addEventListener('click', openScSceneModal);
+  $('btnCloseScSceneModal')?.addEventListener('click', closeScSceneModal);
+  $('scSceneModal')?.addEventListener('click', (e) => { if (e.target === $('scSceneModal')) closeScSceneModal(); });
+  async function handleSaveNewScene() {
+    const inp = $('scSceneNameInput');
+    const raw = (inp ? inp.value : '').trim();
+    const name = raw || ('ซีน ' + (scSavedScenes.length + 1));
+    const snap = scCaptureSceneSnapshot(name);
+    scSavedScenes.unshift(snap);
+    scActiveSceneId = snap.id;
+    if (inp) inp.value = '';
+    await persistScScenes();
+    scUpdateSceneButtonUI();
+    renderScSceneList();
+    if (typeof notify === 'function') notify('บันทึกซีน "' + name + '" เรียบร้อย ✓', 2400);
+  }
+  $('btnScSceneSaveNew')?.addEventListener('click', handleSaveNewScene);
+  $('scSceneNameInput')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleSaveNewScene(); });
+  (async () => {
+    try {
+      const saved = await loadSettingFromDB(SC_SCENES_KEY);
+      if (saved && Array.isArray(saved.scenes)) {
+        scSavedScenes = saved.scenes;
+        scActiveSceneId = saved.activeId || null;
+        scUpdateSceneButtonUI();
+      }
+    } catch (_) {}
+  })();
+
   requestAnimationFrame(tick);
 })();

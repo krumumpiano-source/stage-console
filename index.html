@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.1.13" />
+  <link rel="stylesheet" href="./style.css?v=1.1.14" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -59,7 +59,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.13</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.14</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -108,22 +108,19 @@
 
       <div class="section">
         <div class="now-playing-banner">
-          <div class="track-title-wrap">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="track-kicker">NOW PLAYING</span>
-              <span id="rClickSyncBadge" class="tag" style="font-size:0.68rem;padding:2px 7px;">R-CLICK: WAITING</span>
+          <span id="rClickSyncBadge" class="tag" style="display:none;">R-CLICK: WAITING</span>
+          <span id="dataDurationLabel" style="display:none;">00:00.0</span>
+          <div class="np-main-row">
+            <div class="track-title-wrap">
+              <div id="dataFileName" class="track-title">No Track Loaded</div>
+              <div id="nextUpRow" class="next-up-row" style="display:none;">
+                <span class="next-up-kicker">NEXT</span>
+                <span id="nextUpTitle" class="next-up-title"></span>
+              </div>
             </div>
-            <div id="dataFileName" class="track-title">No Track Loaded</div>
-            <div id="nextUpRow" class="next-up-row" style="display:none;">
-              <span class="next-up-kicker">NEXT</span>
-              <span id="nextUpTitle" class="next-up-title"></span>
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
-            <span id="dataDurationLabel" class="dim-txt" style="font-variant-numeric:tabular-nums;font-weight:700;">00:00.0</span>
-            <div style="display:flex;gap:4px;align-items:center;">
-              <button type="button" id="quickAutoTrimSaveBtn" class="btn-sm btn-live guard" style="min-height:26px;padding:2px 8px;font-size:0.68rem;" title="ตัดหัว-ท้ายอัตโนมัติและบันทึกค่า Trim ลงเครื่องถาวรสำหรับเพลงนี้">✂ AUTO TRIM</button>
-              <button type="button" id="toggleTrackEditBtn" class="btn-sm guard" aria-pressed="false" style="min-height:26px;padding:2px 8px;font-size:0.68rem;" title="แก้ไขข้อมูลเพลง / Trim / Bar Jump">EDIT</button>
+            <div class="np-countdown-box" aria-label="Remaining track time">
+              <span class="np-countdown-kicker">REMAINING</span>
+              <span id="remainTimeLabel" class="np-countdown-val">-00:00.0</span>
             </div>
           </div>
         </div>
@@ -136,17 +133,19 @@
             <button id="setOffsetNowBtn" class="btn-sm guard" title="Set current position as Beat 1 offset">SET OFFSET</button>
             <button id="saveSongToDbBtn" class="btn-sm btn-on guard">SAVE</button>
             <button type="button" id="quickPickFileBtn" class="btn-sm guard">LOAD FILE</button>
+            <button type="button" id="openTrimModalFromEditBtn" class="btn-sm btn-live guard" title="เปิดหน้าต่างซูมตัดหัว-ท้ายละเอียด">✂ TRIM</button>
+            <button type="button" id="closeTrackEditBtn" class="btn-sm guard" title="ปิดแถบแก้ไข">✕ ปิด</button>
           </div>
         </div>
 
         <div>
           <div class="meter-times">
             <span id="elapsedTimeLabel" class="elapsed-txt">ELAPSED 00:00.0</span>
-            <span id="remainTimeLabel" class="remain-txt">REM -00:00.0</span>
+            <span class="remain-txt" style="font-size:0.7rem;">2× TAP WAVEFORM TO EDIT</span>
           </div>
-          <div id="dataProgressTrack" class="meter-track guard" title="แตะเพื่อเลื่อนตำแหน่ง · ดับเบิ้ลแตะเพื่อเปิดหน้าตัดหัว-ท้าย (Trim)">
+          <div id="dataProgressTrack" class="meter-track guard" title="แตะเพื่อเลื่อนตำแหน่ง · ดับเบิ้ลแตะเพื่อเปิด/ปิดโหมดแก้ไข (Edit &amp; Trim)">
             <canvas id="waveformCanvas"></canvas>
-            <span class="waveform-trim-hint">2× TAP: TRIM</span>
+            <span class="waveform-trim-hint">2× TAP: EDIT</span>
           </div>
           <div id="trimBarRow" class="trim-bar">
             <div class="trim-readout">
@@ -170,7 +169,6 @@
         <div class="section-head">
           <span class="section-label">QUEUE (<span id="setlistCountLabel">0</span>)</span>
           <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="openOfflinePickerBtn" class="btn-sm btn-on guard" title="เลือกเพลงที่ดาวน์โหลดออฟไลน์เก็บไว้ในเครื่องเพื่อเพิ่มลงคิว">+ เพิ่มเพลงลงคิว (<span id="offlineSongCountBtn">0</span>)</button>
             <button type="button" id="addQueueSongsBtn" class="btn-sm guard" style="display:none;" title="เพิ่มไฟล์เสียงจากเครื่อง">+ FILES</button>
             <button type="button" id="addQueueFolderBtn" class="btn-sm guard" style="display:none;" title="Import entire folder / playlist from iPad Files">+ FOLDER</button>
             <input id="quickAddQueueInput" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.caf,.ogg,.opus,.mp4" multiple style="display:none;" />
@@ -180,75 +178,25 @@
         <div id="liveQueueList" class="live-queue-list"></div>
       </div>
 
-      <div class="section data-keyspeed-sec">
-        <div class="lr-pair">
-          <div class="lr-box" style="gap:4px;">
-            <div class="lr-head">
-              <span class="section-label">KEY (PITCH)</span>
-              <button type="button" id="resetPitchBtn" class="btn-sm guard" style="min-height:26px;padding:2px 8px;font-size:0.68rem;">RESET</button>
-            </div>
-            <select id="pitchSelect" class="guard" aria-label="Data Key Pitch Shift" style="width:100%;color:var(--accent-hi);">
-              <option value="-12">-12 ST</option>
-              <option value="-11">-11 ST</option>
-              <option value="-10">-10 ST</option>
-              <option value="-9">-9 ST</option>
-              <option value="-8">-8 ST</option>
-              <option value="-7">-7 ST</option>
-              <option value="-6">-6 ST</option>
-              <option value="-5">-5 ST</option>
-              <option value="-4">-4 ST</option>
-              <option value="-3">-3 ST</option>
-              <option value="-2">-2 ST</option>
-              <option value="-1">-1 ST</option>
-              <option value="0" selected>0 ST (ORIG)</option>
-              <option value="1">+1 ST</option>
-              <option value="2">+2 ST</option>
-              <option value="3">+3 ST</option>
-              <option value="4">+4 ST</option>
-              <option value="5">+5 ST</option>
-              <option value="6">+6 ST</option>
-              <option value="7">+7 ST</option>
-              <option value="8">+8 ST</option>
-              <option value="9">+9 ST</option>
-              <option value="10">+10 ST</option>
-              <option value="11">+11 ST</option>
-              <option value="12">+12 ST</option>
-            </select>
-          </div>
-          <div class="lr-box" style="gap:4px;">
-            <div class="lr-head">
-              <span class="section-label">SPEED (BPM)</span>
-              <button type="button" id="resetSpeedBtn" class="btn-sm guard" style="min-height:26px;padding:2px 8px;font-size:0.68rem;">RESET</button>
-            </div>
-            <select id="dataSpeedSelect" class="guard" aria-label="Data Speed BPM" style="width:100%;color:var(--accent-hi);">
-              <option value="0" selected>120 BPM (ORIG)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
       <div class="section data-output-sec">
-        <div class="section-head" style="gap:6px;flex-wrap:wrap;">
+        <div class="section-head">
           <span class="section-label">DATA OUTPUT (L / R · 2× TAP RESET)</span>
           <button id="resetDataGain100Btn" class="btn-sm guard" style="display:none;">L/R 100%</button>
-          <button type="button" id="saveSongSettingsBtn" class="btn-sm btn-on guard" title="บันทึกค่า TRIM + ความดัง L/R ไว้สำหรับเพลงนี้ เปิดเพลงนี้ครั้งหน้าจะได้ค่าที่บันทึกไว้">💾 SAVE TRIM + L/R</button>
-          <button type="button" id="scAutoNormBtn" class="btn-sm guard" title="วัดความดึงของเพลง Data อัตโนมัติ แล้วตั้งค่า Data ให้เท่ากันทุกเพลง (เป้า -16 LUFS)">🔊 AUTO NORM</button>
-          <label class="dim-txt" style="font-size:0.7rem;display:inline-flex;align-items:center;gap:4px;" title="เลือกฝั่งที่มีแทร็กคลิกเมโทรนอมฝังอยู่ในไฟล์ Data (music จะอยู่ฝั่งตรงข้าม)">
-            <span>CLICK CH</span>
-            <select id="clickChannelSelect" class="guard" style="color:var(--accent-hi);">
-              <option value="R" selected>R (ขวา)</option>
-              <option value="L">L (ซ้าย)</option>
-            </select>
-          </label>
+        </div>
+        <div class="data-tools-bar" role="group" aria-label="Track quick tools">
+          <button type="button" id="openOfflinePickerBtn" class="data-tool-btn btn-on guard" title="เลือกเพลงที่ดาวน์โหลดออฟไลน์เก็บไว้ในเครื่องเพื่อเพิ่มลงคิว">+ เพิ่มเพลง (<span id="offlineSongCountBtn">0</span>)</button>
+          <button type="button" id="scAutoNormBtn" class="data-tool-btn guard" title="วัดความดังของเพลง Data อัตโนมัติ แล้วตั้งค่า Data ให้เท่ากันทุกเพลง (เป้า -16 LUFS)">🔊 นอมอลไลซ์</button>
+          <button type="button" id="quickAutoTrimSaveBtn" class="data-tool-btn guard" title="ตัดหัว-ท้ายอัตโนมัติและบันทึกค่า Trim ลงเครื่องถาวรสำหรับเพลงนี้">✂ ออโต้ทริม</button>
+          <button type="button" id="saveSongSettingsBtn" class="data-tool-btn data-tool-save guard" title="บันทึกค่า TRIM + ความดัง L/R ไว้สำหรับเพลงนี้ เปิดเพลงนี้ครั้งหน้าจะได้ค่าที่บันทึกไว้">💾 บันทึก</button>
         </div>
         <div class="lr-pair">
           <div class="lr-box">
             <div class="lr-head"><span id="dataGainLLabel" class="l-txt">DATA</span><span id="dataGainLVal">100%</span></div>
-            <input id="dataGainLSlider" type="range" min="0" max="1.5" step="0.01" value="1" aria-label="Data Track Left Output Gain" />
+            <input id="dataGainLSlider" type="range" min="0" max="2.0" step="0.01" value="1" aria-label="Data Track Left Output Gain" />
           </div>
           <div class="lr-box">
             <div class="lr-head"><span id="dataGainRLabel" class="r-txt">METRONOME DATA</span><span id="dataGainRVal">100%</span></div>
-            <input id="dataGainRSlider" type="range" min="0" max="1.5" step="0.01" value="1" aria-label="Data Track Right Output Gain" />
+            <input id="dataGainRSlider" type="range" min="0" max="2.0" step="0.01" value="1" aria-label="Data Track Right Output Gain" />
           </div>
         </div>
       </div>
@@ -284,12 +232,6 @@ OFF</button>
         <h2 class="pane-title" id="rightViewTitle" style="display:none;">METRONOME</h2>
         <span id="autoLinkBadge" class="tag" style="display:none;">METRO → R · PERC → L</span>
         <div id="beatLeds" class="beat-row" aria-label="Beat LED Indicator"></div>
-        <div id="scMixerTopButtons" class="sc-mixer-top-buttons" aria-label="Mixer quick controls">
-          <button type="button" id="btnScRevOn" class="btn-sm" aria-pressed="false" title="เปิด/ปิด Reverb Return">REVERB: OFF</button>
-          <button type="button" id="btnScEqFlat" class="btn-sm" title="รีเซ็ต EQ ของช่องที่กำลังแก้ทั้งหมด">EQ Flat</button>
-          <button type="button" id="autoHandoffBtn" class="btn-sm btn-on guard" aria-pressed="true" title="AUTO HANDOFF: สลับเมโทรนอม/เพอร์คัสชันให้ถูกข้างอัตโนมัติตามเพลง">AUTO HANDOFF: ON</button>
-          <button type="button" id="btnScMasterReset" class="btn-sm btn-stop" title="รีเซ็ต Master + Fader ทุกช่องกลับค่าเริ่มต้น">Reset</button>
-        </div>
         <div class="seg-tabs" role="tablist" aria-label="Right console views">
           <button type="button" role="tab" aria-selected="true" class="seg-tab active" data-right-tab="metronome">METRONOME</button>
           <button type="button" role="tab" aria-selected="false" class="seg-tab" data-right-tab="percussion">PERCUSSION</button>
@@ -372,43 +314,6 @@ OFF</button>
       <!-- ===== Right Tab 1: Metronome Live ===== -->
       <div id="view-metronome" class="subview active">
         <div class="section">
-          <div class="section-head" style="gap:8px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="section-label">TIME</span>
-              <select id="tsSelect" class="guard" aria-label="Time Signature" style="min-width:74px;color:var(--mode-accent-hi);">
-                <option value="4/4" selected>4/4</option>
-                <option value="2/4">2/4</option>
-                <option value="3/4">3/4</option>
-                <option value="5/4">5/4</option>
-                <option value="6/8">6/8</option>
-                <option value="7/8">7/8</option>
-                <option value="9/8">9/8</option>
-                <option value="12/8">12/8</option>
-              </select>
-              <span id="tsLabel" style="display:none;">4/4</span>
-              <span class="section-label" style="margin-left:4px;">SUB</span>
-              <select id="subSelect" class="guard" aria-label="Subdivision" style="min-width:118px;color:var(--mode-accent-hi);">
-                <option value="quarter" selected>♩ 1/4 Quarter</option>
-                <option value="eighth">♫ 1/8 Eighth</option>
-                <option value="triplet">3 Triplet</option>
-                <option value="sixteenth">♬ 1/16 Sixteenth</option>
-                <option value="swing">Swing (2:1)</option>
-                <option value="shuffle">Shuffle (3:1)</option>
-              </select>
-              <span id="subLabel" style="display:none;">QUARTER</span>
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;">
-            <span class="section-label" style="white-space:nowrap;" title="เปลี่ยนห้องถัดไปแค่ 1 ห้องแล้วกลับอัตราเดิม">1-BAR CUT:</span>
-            <div id="oneBarCutStrip" class="row-3" style="flex:1;min-width:210px;">
-              <button type="button" class="btn-sm guard" data-onebar-cut="2/4" title="เปลี่ยนห้องถัดไปเป็น 2/4 แค่ 1 ห้องแล้วกลับอัตราเดิม">2/4 (1 BAR)</button>
-              <button type="button" class="btn-sm guard" data-onebar-cut="3/4" title="เปลี่ยนห้องถัดไปเป็น 3/4 แค่ 1 ห้องแล้วกลับอัตราเดิม">3/4 (1 BAR)</button>
-              <button type="button" class="btn-sm guard" data-onebar-cut="5/4" title="เปลี่ยนห้องถัดไปเป็น 5/4 แค่ 1 ห้องแล้วกลับอัตราเดิม">5/4 (1 BAR)</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="section">
           <div class="section-head">
             <span class="section-label">EXPRESSION</span>
           </div>
@@ -420,15 +325,66 @@ OFF</button>
           </div>
         </div>
 
+        <div class="section">
+          <div class="metro-meter-grid">
+            <div class="meter-ctrl-card">
+              <div class="meter-ctrl-head">
+                <span class="section-label">TIME</span>
+                <span id="tsLabel" style="display:none;">4/4</span>
+              </div>
+              <div class="meter-seg-bar" role="group" aria-label="Quick Time Signature">
+                <button type="button" class="meter-seg-btn active guard" data-quick-ts="4/4" aria-pressed="true">4/4</button>
+                <button type="button" class="meter-seg-btn guard" data-quick-ts="3/4" aria-pressed="false">3/4</button>
+                <button type="button" class="meter-seg-btn guard" data-quick-ts="6/8" aria-pressed="false">6/8</button>
+                <select id="tsSelect" class="meter-seg-select guard" aria-label="More Time Signatures" title="อัตราจังหวะอื่นๆ">
+                  <option value="4/4" selected>4/4</option>
+                  <option value="2/4">2/4</option>
+                  <option value="3/4">3/4</option>
+                  <option value="5/4">5/4</option>
+                  <option value="6/8">6/8</option>
+                  <option value="7/8">7/8</option>
+                  <option value="9/8">9/8</option>
+                  <option value="12/8">12/8</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="meter-ctrl-card">
+              <div class="meter-ctrl-head">
+                <span class="section-label">SUB</span>
+                <span id="subLabel" style="display:none;">QUARTER</span>
+              </div>
+              <div class="meter-seg-bar" role="group" aria-label="Quick Subdivision">
+                <button type="button" class="meter-seg-btn active guard" data-quick-sub="quarter" aria-pressed="true">♩ 1/4</button>
+                <button type="button" class="meter-seg-btn guard" data-quick-sub="eighth" aria-pressed="false">♫ 1/8</button>
+                <button type="button" class="meter-seg-btn guard" data-quick-sub="triplet" aria-pressed="false">3 TRIP</button>
+                <select id="subSelect" class="meter-seg-select guard" aria-label="More Subdivisions" title="ซับดิวิชั่นอื่นๆ">
+                  <option value="quarter" selected>♩ 1/4</option>
+                  <option value="eighth">♫ 1/8</option>
+                  <option value="triplet">3 Trip</option>
+                  <option value="sixteenth">♬ 1/16</option>
+                  <option value="swing">Swing</option>
+                  <option value="shuffle">Shuffle</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="oneBarCutStrip" class="row-3" style="margin-top:2px;">
+            <button type="button" class="btn-sm guard" data-onebar-cut="5/4" title="เปลี่ยนห้องถัดไปเป็น 5/4 แค่ 1 ห้องแล้วกลับอัตราเดิม">CUT 5/4</button>
+            <button type="button" class="btn-sm guard" data-onebar-cut="3/4" title="เปลี่ยนห้องถัดไปเป็น 3/4 แค่ 1 ห้องแล้วกลับอัตราเดิม">CUT 3/4</button>
+            <button type="button" class="btn-sm guard" data-onebar-cut="2/4" title="เปลี่ยนห้องถัดไปเป็น 2/4 แค่ 1 ห้องแล้วกลับอัตราเดิม">CUT 2/4</button>
+          </div>
+        </div>
+
         <div class="section metro-lr-slim">
           <div class="lr-pair">
             <div class="lr-box">
               <div class="lr-head"><span id="metroGainLLabel" class="l-txt">METRO L</span><span id="gainLVal">0%</span></div>
-              <input id="gainLSlider" type="range" min="0" max="1.5" step="0.01" value="0" aria-label="Metronome Left Channel Gain" />
+              <input id="gainLSlider" type="range" min="0" max="2.0" step="0.01" value="0" aria-label="Metronome Left Channel Gain" />
             </div>
             <div class="lr-box">
               <div class="lr-head"><span id="metroGainRLabel" class="r-txt">METRO R (MAIN)</span><span id="gainRVal">100%</span></div>
-              <input id="gainRSlider" type="range" min="0" max="1.5" step="0.01" value="1" aria-label="Metronome Right Channel Gain" />
+              <input id="gainRSlider" type="range" min="0" max="2.0" step="0.01" value="1" aria-label="Metronome Right Channel Gain" />
             </div>
           </div>
         </div>
@@ -577,11 +533,11 @@ OFF</button>
           <div class="lr-pair">
             <div class="lr-box">
               <div class="lr-head"><span id="percGainLLabel" class="l-txt">PERC L (MAIN)</span><span id="percGainLVal">100%</span></div>
-              <input id="percGainLSlider" type="range" min="0" max="1.5" step="0.01" value="1" aria-label="Percussion Left Channel Gain" />
+              <input id="percGainLSlider" type="range" min="0" max="2.0" step="0.01" value="1" aria-label="Percussion Left Channel Gain" />
             </div>
             <div class="lr-box">
               <div class="lr-head"><span id="percGainRLabel" class="r-txt">PERC R</span><span id="percGainRVal">0%</span></div>
-              <input id="percGainRSlider" type="range" min="0" max="1.5" step="0.01" value="0" aria-label="Percussion Right Channel Gain" />
+              <input id="percGainRSlider" type="range" min="0" max="2.0" step="0.01" value="0" aria-label="Percussion Right Channel Gain" />
             </div>
           </div>
         </div>
@@ -660,7 +616,7 @@ OFF</button>
             </div>
             <div class="lr-box">
               <div class="lr-head"><span class="l-txt">MASTER SFX LEVEL</span><span id="sfxGainVal">85%</span></div>
-              <input id="sfxGainSlider" type="range" min="0" max="1.5" step="0.05" value="0.85" aria-label="Master SFX Pad Level" />
+              <input id="sfxGainSlider" type="range" min="0" max="2.0" step="0.05" value="0.85" aria-label="Master SFX Pad Level" />
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="section-label">SELECT PAD TO EDIT:</span>
@@ -746,6 +702,30 @@ OFF</button>
 
         <!-- === SETUP TAB 4: METRONOME & PERCUSSION AUDIO / RHYTHM === -->
         <div class="setup-pane" data-setup-pane="audio">
+          <div class="section">
+            <div class="section-head" style="flex-wrap:wrap;gap:6px;">
+              <span class="section-label">AUDIO ROUTING (ช่องสัญญาณออก L / R)</span>
+              <select id="clickChannelSelect" class="guard" aria-label="Click Channel Routing" style="color:var(--accent-hi);font-weight:700;">
+                <option value="R" selected>CLICK ขวา (R) · เครื่องดนตรีออกซ้าย (L)</option>
+                <option value="L">CLICK ซ้าย (L) · เครื่องดนตรีออกขวา (R)</option>
+              </select>
+            </div>
+            <div class="lr-pair">
+              <div class="lr-box">
+                <div class="lr-head"><span class="l-txt">L (ซ้าย)</span></div>
+                <div id="routingSummaryL" class="dim-txt" style="font-size:0.74rem;padding:2px 0;">DATA MUSIC · PERCUSSION · MPC PAD</div>
+              </div>
+              <div class="lr-box">
+                <div class="lr-head"><span class="r-txt">R (ขวา)</span></div>
+                <div id="routingSummaryR" class="dim-txt" style="font-size:0.74rem;padding:2px 0;">APP METRONOME · DATA CLICK</div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding-top:6px;border-top:1px solid var(--line);">
+              <span class="dim-txt" style="font-size:0.74rem;">สลับส่งไม้ต่อระหว่างเพลง Data กับเมโทรนอมของแอพอัตโนมัติ</span>
+              <button type="button" id="autoHandoffBtn" class="btn-sm btn-on guard" aria-pressed="true" title="AUTO HANDOFF: สลับเมโทรนอม/เพอร์คัสชันให้ถูกข้างอัตโนมัติตามเพลง">AUTO HANDOFF: ON</button>
+            </div>
+          </div>
+
           <div class="section">
             <div class="section-head" style="flex-wrap:wrap;gap:6px;">
               <div style="display:flex;align-items:center;gap:8px;">
@@ -991,7 +971,7 @@ OFF</button>
             <div class="section-head" style="flex-wrap:wrap;gap:8px;">
               <div>
                 <span class="section-label">APP VERSION &amp; SOFTWARE UPDATE</span>
-                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.13</div>
+                <div id="appVersionLabel" style="font-size:0.86rem;font-weight:700;color:#fff;margin-top:3px;">STAGE CONSOLE · v1.1.14</div>
                 <div id="updateStatusText" class="dim-txt" style="font-size:0.74rem;margin-top:2px;">กดปุ่มเพื่อตรวจสอบเวอร์ชันล่าสุด</div>
               </div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1033,23 +1013,20 @@ OFF</button>
       <div class="s1-dual-head">
         <div class="s1-dual-title-wrap">
           <span class="analog-mod-title">LIVE 4-BAND EQ</span>
-          <span class="s1-dual-target-tag" id="scEqTargetTag">PERC</span>
-          <select id="scEqBusSel" class="stage-slope-sel" aria-label="เลือกบัสเป้าหมายของ EQ" title="เลือกบัสที่จะแก้ EQ · DATA CLICK = เมโทรนอมที่ฝังในไฟล์ดาต้า (แชนแนล R)">
-            <option value="perc">PERC</option>
-            <option value="data">DATA</option>
-            <option value="dataclick">DATA CLICK</option>
-            <option value="metro">METRO</option>
-            <option value="sfx">SFX</option>
-          </select>
+        </div>
+        <div id="scEqActiveChannelFull" class="sc-eq-center-title" data-zone="perc" aria-live="polite">
+          <span class="sc-eq-center-dot"></span>
+          <span id="scEqActiveChannelFullText">APP LIVE · PERCUSSION (PA)</span>
         </div>
         <div class="s1-dual-actions stage-eq-head-actions">
+          <button type="button" id="btnScScenes" class="btn-sm btn-on" title="บันทึก/โหลดซีนมิกเซอร์ตามสถานที่หรือพรีเซ็ต (เก็บครบทุกเฟดเดอร์, EQ, Reverb, Master)">💾 SCENE</button>
           <button type="button" id="btnScRta" class="btn-sm btn-eq-on" aria-pressed="true" title="เปิด/ปิด Real-Time Spectrum Analyzer (RTA) หลังกราฟ EQ">RTA: ON</button>
           <button type="button" id="scRtaSourceBtn" class="btn-sm" title="เปลี่ยนแหล่ง RTA: ดู MAIN OUT หรือช่องที่กำลังแก้ (BUS)">RTA: MAIN</button>
           <div class="stage-cut-group" title="High-Pass Filter (Low-Cut) ตัดย่านทุ่มบวม">
             <button type="button" id="btnStageHpf" class="btn-sm">HPF: OFF</button>
             <label class="stage-hpf-ctrl">
-              <input type="range" id="rngStageHpfFreq" min="20" max="500" step="5" value="80" />
-              <b id="valStageHpfFreq">80 Hz</b>
+              <input type="range" id="rngStageHpfFreq" min="20" max="500" step="5" value="30" />
+              <b id="valStageHpfFreq">30 Hz</b>
             </label>
             <select id="selStageHpfSlope" class="stage-slope-sel" aria-label="HPF Slope" title="ความชัน Low-Cut (dB/oct)">
               <option value="12">12dB</option>
@@ -1073,15 +1050,6 @@ OFF</button>
               <option value="48">48dB</option>
             </select>
           </div>
-          <select id="selStageEqPreset" class="vst-preset-sel" aria-label="Stage EQ preset">
-            <option value="">EQ Preset...</option>
-            <option value="flat">Flat (Reset 0 dB)</option>
-            <option value="kick_punch">Kick Punch (Sub + Click)</option>
-            <option value="snare_crack">Snare Crack (HPF + Snap)</option>
-            <option value="cut_mud">Cut Mud (-4 dB @ 380 Hz)</option>
-            <option value="cymbal_air">Cymbal / Hat Air (HPF 180Hz)</option>
-            <option value="warm_live">Warm Stage Master</option>
-          </select>
           <button type="button" id="scEqFlatBtn" class="btn-sm" title="รีเซ็ต EQ ช่องที่กำลังแก้กลับ 0 dB (Flat)">Flat</button>
           <button type="button" id="scEqOnBtn" class="btn-sm" aria-pressed="false">EQ: OFF</button>
         </div>
@@ -1211,11 +1179,11 @@ OFF</button>
           <span class="sc-eq-single-dot" id="scEqActiveDot"></span>
           <strong id="scEqActiveName">LOW</strong>
           <div class="sc-eq-point-chips" role="group" aria-label="เลือกย่าน EQ">
+            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="4">HPF</button>
             <button type="button" class="sc-eq-point-chip is-active" data-sc-eq-point="0">LOW</button>
             <button type="button" class="sc-eq-point-chip" data-sc-eq-point="1">LO-MID</button>
             <button type="button" class="sc-eq-point-chip" data-sc-eq-point="2">HI-MID</button>
             <button type="button" class="sc-eq-point-chip" data-sc-eq-point="3">HIGH</button>
-            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="4">HPF</button>
             <button type="button" class="sc-eq-point-chip" data-sc-eq-point="5">LPF</button>
           </div>
           <select id="scEqActiveType" class="sb-type-sel" aria-label="Active band filter type">
@@ -1262,35 +1230,56 @@ OFF</button>
   <div class="s1-fader-deck">
     <div class="s1-channels-scroll">
       <div class="digital-fader-bank s1-fader-bank" id="scConsoleBank">
-        <div class="fader-strip" id="scStrip-perc" data-bus="perc">
-          <div class="strip-top-row"><button type="button" class="btn-ch-sel" data-sc-sel="perc" title="เลือก PERC เพื่อแก้ EQ">PERC</button><span class="eq-led" id="scEqLed-perc" title="สถานะ EQ"></span></div>
-          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="perc" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="perc" aria-pressed="false" title="Solo">S</button></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-perc"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+3</span><span>0</span><span>-6</span><span>-12</span></div><input type="range" class="v-fader-input" id="scCtlFader-perc" min="0" max="1.5" step="0.01" value="1" aria-label="PERC volume fader" /></div>
-          <div class="fader-db-readout" id="scDb-perc">0.0 dB</div>
-        </div>
-        <div class="fader-strip" id="scStrip-data" data-bus="data">
-          <div class="strip-top-row"><button type="button" class="btn-ch-sel" data-sc-sel="data" title="เลือก DATA เพื่อแก้ EQ">DATA</button><span class="eq-led" id="scEqLed-data" title="สถานะ EQ"></span></div>
-          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="data" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="data" aria-pressed="false" title="Solo">S</button></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-data"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+3</span><span>0</span><span>-6</span><span>-12</span></div><input type="range" class="v-fader-input" id="scCtlFader-data" min="0" max="1.5" step="0.01" value="1" aria-label="DATA volume fader" /></div>
+        <!-- LEFT ZONE: DATA TRACK (PA + IEM) -->
+        <div class="fader-strip" id="scStrip-data" data-bus="data" data-zone="data">
+          <div class="strip-zone-bar"><span class="strip-zone-label">DATA</span><span class="strip-out-pill out-pa">PA</span></div>
+          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-data"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-data" min="0" max="2.0" step="0.01" value="1" aria-label="DATA volume fader" /></div>
           <div class="fader-db-readout" id="scDb-data">0.0 dB</div>
+          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="data" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="data" aria-pressed="false" title="Solo">S</button></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="data" title="เลือก DATA (ดนตรีดาต้าออก PA) เพื่อแก้ EQ">DATA</button><span class="eq-led" id="scEqLed-data" title="สถานะ EQ"></span></div>
         </div>
-        <div class="fader-strip" id="scStrip-dataclick" data-bus="dataclick">
-          <div class="strip-top-row"><button type="button" class="btn-ch-sel" data-sc-sel="dataclick" title="เลือก DATA CLICK (เมโทรนอมที่ฝังในไฟล์ดาต้า) เพื่อแก้ EQ">CLICK</button><span class="eq-led" id="scEqLed-dataclick" title="สถานะ EQ"></span></div>
-          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="dataclick" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="dataclick" aria-pressed="false" title="Solo">S</button></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-dataclick"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+3</span><span>0</span><span>-6</span><span>-12</span></div><input type="range" class="v-fader-input" id="scCtlFader-dataclick" min="0" max="1.5" step="0.01" value="1" aria-label="DATA CLICK volume fader" /></div>
+        <div class="fader-strip" id="scStrip-dataclick" data-bus="dataclick" data-zone="data">
+          <div class="strip-zone-bar"><span class="strip-zone-label">DATA</span><span class="strip-out-pill out-iem">IEM</span></div>
+          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-dataclick"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-dataclick" min="0" max="2.0" step="0.01" value="1" aria-label="DATA CLICK volume fader" /></div>
           <div class="fader-db-readout" id="scDb-dataclick">0.0 dB</div>
+          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="dataclick" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="dataclick" aria-pressed="false" title="Solo">S</button></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="dataclick" title="เลือก CLICK (เมโทรนอมที่ฝังในไฟล์ดาต้า) เพื่อแก้ EQ">CLICK</button><span class="eq-led" id="scEqLed-dataclick" title="สถานะ EQ"></span></div>
         </div>
-        <div class="fader-strip" id="scStrip-metro" data-bus="metro">
-          <div class="strip-top-row"><button type="button" class="btn-ch-sel" data-sc-sel="metro" title="เลือก METRONOME เพื่อแก้ EQ">METRO</button><span class="eq-led" id="scEqLed-metro" title="สถานะ EQ"></span></div>
-          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="metro" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="metro" aria-pressed="false" title="Solo">S</button></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-metro"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+3</span><span>0</span><span>-6</span><span>-12</span></div><input type="range" class="v-fader-input" id="scCtlFader-metro" min="0" max="1.5" step="0.01" value="1" aria-label="METRO volume fader" /></div>
-          <div class="fader-db-readout" id="scDb-metro">0.0 dB</div>
-        </div>
-        <div class="fader-strip" id="scStrip-sfx" data-bus="sfx">
-          <div class="strip-top-row"><button type="button" class="btn-ch-sel" data-sc-sel="sfx" title="เลือก SFX เพื่อแก้ EQ">SFX</button><span class="eq-led" id="scEqLed-sfx" title="สถานะ EQ"></span></div>
+
+        <div class="s1-bank-divider" aria-hidden="true"></div>
+
+        <!-- MIDDLE ZONE: MPC PAD (PA + IEM) -->
+        <div class="fader-strip" id="scStrip-sfx" data-bus="sfx" data-zone="pad">
+          <div class="strip-zone-bar"><span class="strip-zone-label">MPC PAD</span><span class="strip-out-pill out-pa">PA</span></div>
+          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-sfx"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfx" min="0" max="2.0" step="0.01" value="1" aria-label="PAD PA volume fader" /></div>
+          <div class="fader-db-readout" id="scDb-sfx">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="sfx" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="sfx" aria-pressed="false" title="Solo">S</button></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-sfx"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+3</span><span>0</span><span>-6</span><span>-12</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfx" min="0" max="1.5" step="0.01" value="0.85" aria-label="SFX volume fader" /></div>
-          <div class="fader-db-readout" id="scDb-sfx">-1.4 dB</div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="sfx" title="เลือก PAD PA (แป้น MPC ฝั่งออกลำโพง PA) เพื่อแก้ EQ">PAD PA</button><span class="eq-led" id="scEqLed-sfx" title="สถานะ EQ"></span></div>
+        </div>
+        <div class="fader-strip" id="scStrip-sfxiem" data-bus="sfxiem" data-zone="pad">
+          <div class="strip-zone-bar"><span class="strip-zone-label">MPC PAD</span><span class="strip-out-pill out-iem">IEM</span></div>
+          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-sfxiem"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfxiem" min="0" max="2.0" step="0.01" value="1" aria-label="PAD IEM volume fader" /></div>
+          <div class="fader-db-readout" id="scDb-sfxiem">0.0 dB</div>
+          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="sfxiem" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="sfxiem" aria-pressed="false" title="Solo">S</button></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="sfxiem" title="เลือก PAD IEM (แป้น MPC ฝั่งออกอินเอียร์/คลิก) เพื่อแก้ EQ">PAD IEM</button><span class="eq-led" id="scEqLed-sfxiem" title="สถานะ EQ"></span></div>
+        </div>
+
+        <div class="s1-bank-divider" aria-hidden="true"></div>
+
+        <!-- RIGHT ZONE: APP PERC + APP METRO -->
+        <div class="fader-strip" id="scStrip-perc" data-bus="perc" data-zone="perc">
+          <div class="strip-zone-bar"><span class="strip-zone-label">APP LIVE</span><span class="strip-out-pill out-pa">PA</span></div>
+          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-perc"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-perc" min="0" max="2.0" step="0.01" value="1" aria-label="PERC volume fader" /></div>
+          <div class="fader-db-readout" id="scDb-perc">0.0 dB</div>
+          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="perc" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="perc" aria-pressed="false" title="Solo">S</button></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="perc" title="เลือก PERC (เพอร์คัสชันของแอพ) เพื่อแก้ EQ">PERC</button><span class="eq-led" id="scEqLed-perc" title="สถานะ EQ"></span></div>
+        </div>
+        <div class="fader-strip" id="scStrip-metro" data-bus="metro" data-zone="metro">
+          <div class="strip-zone-bar"><span class="strip-zone-label">APP LIVE</span><span class="strip-out-pill out-iem">IEM</span></div>
+          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-metro"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-metro" min="0" max="2.0" step="0.01" value="1" aria-label="METRO volume fader" /></div>
+          <div class="fader-db-readout" id="scDb-metro">0.0 dB</div>
+          <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="metro" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="metro" aria-pressed="false" title="Solo">S</button></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="metro" title="เลือก METRO (เมโทรนอมของแอพ) เพื่อแก้ EQ">METRO</button><span class="eq-led" id="scEqLed-metro" title="สถานะ EQ"></span></div>
         </div>
       </div>
       <div id="scBusBank" class="s1-bus-bank"></div>
@@ -1298,37 +1287,42 @@ OFF</button>
 
     <!-- DOCKED FX REVERB CHANNEL STRIP -->
     <aside class="s1-fx-strip" id="scFxReverbStrip" aria-label="FX Reverb Return Channel">
-      <div class="s1-ch-identity s1-id-fx">
-        <span class="s1-ch-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7" opacity="0.65"/><circle cx="12" cy="12" r="10" opacity="0.35"/></svg></span>
-        <span class="s1-ch-name-top">REVERB</span>
-      </div>
+      <div class="strip-zone-bar strip-zone-fx"><span class="strip-zone-label">FX RETURN</span><span class="strip-out-pill out-fx">FX</span></div>
       <div class="s1-fx-param-box">
         <label class="analog-ctrl"><span class="analog-ctrl-top"><span>DECAY</span><b id="scRevDecayVal">1.6s</b></span><input type="range" id="scRevDecay" min="0.3" max="4.5" step="0.1" value="1.6" /></label>
       </div>
-      <div class="s1-quick-fx-row"><button type="button" id="scFxReverbMix" class="s1-fx-chip is-on" title="เปิด/ปิด Reverb Return (Mix)">MIX: ON</button><button type="button" id="scSendModeBtn" class="s1-fx-chip" title="สลับ fader ของช่องมิกเซอร์ เป็น SEND (เซนด์รีเวิร์บต่อช่อง) หรือ LEVEL (ระดับเสียง)">SEND</button></div>
-      <div class="strip-ms-row"><button type="button" id="scFxReverbMute" class="btn-mute" aria-pressed="false" title="Mute Reverb Return">M</button></div>
       <div class="v-fader-well s1-master-fader-well">
         <div class="v-fader-scale"><span>100</span><span>50</span><span>0</span></div>
         <input type="range" id="scRevReturn" class="v-fader-input" min="0" max="1" step="0.01" value="0.5" aria-label="Reverb Return Level" />
       </div>
       <div class="fader-db-readout" id="scRevReturnVal">50%</div>
-      <div class="s1-fx-scribble">FX REVERB</div>
+      <div class="s1-fx-bottom-ctrl">
+        <button type="button" id="scFxReverbMute" class="btn-mute" aria-pressed="false" title="Mute Reverb Return">M</button>
+        <button type="button" id="scFxReverbMix" class="s1-fx-chip is-on" title="เปิด/ปิด Reverb Return (Mix)">MIX: ON</button>
+        <button type="button" id="scSendModeBtn" class="s1-fx-chip" title="สลับ fader ของช่องมิกเซอร์ เป็น SEND (เซนด์รีเวิร์บต่อช่อง) หรือ LEVEL (ระดับเสียง)">SEND</button>
+      </div>
+      <div class="strip-top-row strip-bottom-scribble">
+        <button type="button" class="s1-fx-scribble" id="scSelectReverb" title="เลือก FX REVERB เพื่อปรับ 4-Band EQ (HPF/LPF)">FX REVERB</button>
+        <span class="eq-led" id="scEqLed-reverb" title="สถานะ EQ ของ FX REVERB"></span>
+      </div>
     </aside>
 
     <!-- DOCKED RIGHT-SIDE MAIN OUT MASTER CHANNEL -->
     <aside class="s1-master-strip" id="scMasterStrip" aria-label="Master Output Channel">
-      <div class="s1-ch-identity s1-id-main">
-        <span class="s1-ch-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18V6m5 12V10m5 8V4m5 14v-7"/></svg></span>
-        <span class="s1-ch-name-top">MAIN OUT</span>
-      </div>
-      <div class="s1-master-head"><span class="s1-master-kicker">MASTER</span><button type="button" id="scMasterPower" class="s1-insert-pwr is-on" title="Master Output On/Off">ON</button></div>
+      <div class="strip-zone-bar strip-zone-master"><span class="strip-zone-label">MASTER</span><span class="strip-out-pill out-master">OUT</span></div>
       <div class="s1-master-fader-area">
         <div class="s1-v-meter" aria-hidden="true"><div class="s1-v-meter-fill" id="scMasterMeterL"></div></div>
-        <div class="v-fader-well s1-master-fader-well"><div class="v-fader-scale"><span>+3</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" id="scMasterFader" class="v-fader-input" min="0" max="1.5" step="0.02" value="1" data-unity="true" aria-label="Master Fader" /></div>
+        <div class="v-fader-well s1-master-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" id="scMasterFader" class="v-fader-input" min="0" max="2.0" step="0.02" value="1" data-unity="true" aria-label="Master Fader" /></div>
         <div class="s1-v-meter" aria-hidden="true"><div class="s1-v-meter-fill" id="scMasterMeterR"></div></div>
       </div>
       <div class="fader-db-readout" id="scMasterDb">0.0 dB</div>
-      <button type="button" class="s1-master-scribble" id="scSelectMaster" title="Main Output">MAIN OUT</button>
+      <div class="strip-ms-row s1-master-pwr-row">
+        <button type="button" id="scMasterPower" class="s1-insert-pwr is-on" title="Master Output On/Off">MASTER: ON</button>
+      </div>
+      <div class="strip-top-row strip-bottom-scribble">
+        <button type="button" class="s1-master-scribble" id="scSelectMaster" title="เลือก MAIN OUT เพื่อปรับ Master PA EQ">MAIN OUT</button>
+        <span class="eq-led" id="scEqLed-master" title="สถานะ Master PA EQ"></span>
+      </div>
     </aside>
   </div>
 </div>
@@ -1757,9 +1751,11 @@ OFF</button>
           <button id="stepLen8Btn" class="btn-sm guard" style="display:none;">8 STEP</button>
           <button id="stepLen16Btn" class="btn-sm btn-on guard">1 BAR</button>
           <button id="stepLen32Btn" class="btn-sm guard">2 BARS</button>
-          <button id="seqPageBar1Btn" class="btn-sm btn-on guard" style="display:none;">EDIT BAR 1</button>
-          <button id="seqPageBar2Btn" class="btn-sm guard" style="display:none;">EDIT BAR 2</button>
-          <button id="copyBar1To2Btn" class="btn-sm guard" style="display:none;">COPY B1→B2</button>
+          <button id="stepLen64Btn" class="btn-sm guard">4 BARS</button>
+          <button id="stepLen128Btn" class="btn-sm guard">8 BARS</button>
+          <button id="seqPageBar1Btn" class="btn-sm btn-on guard" style="display:none;">◀ BAR</button>
+          <button id="seqPageBar2Btn" class="btn-sm guard" style="display:none;">BAR ▶</button>
+          <button id="copyBar1To2Btn" class="btn-sm guard" style="display:none;">COPY B1→ALL</button>
           <button id="shiftLeftBtn" class="btn-sm guard">◀ SHIFT</button>
           <button id="shiftRightBtn" class="btn-sm guard">SHIFT ▶</button>
           <button id="copyHalfBtn" class="btn-sm guard">COPY HALF</button>
@@ -1867,7 +1863,7 @@ OFF</button>
       <div class="trim-modal-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span id="updateModalTitle" class="pane-title" style="color:var(--accent-hi);">ข้อมูลเวอร์ชัน &amp; การอัปเดต</span>
-          <span id="updateModalVerBadge" class="tag data">v1.1.13</span>
+          <span id="updateModalVerBadge" class="tag data">v1.1.14</span>
         </div>
         <button type="button" id="updateModalCloseBtn" class="btn-sm">ปิด</button>
       </div>
@@ -1927,6 +1923,28 @@ OFF</button>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.1.13" defer></script>
+  <!-- ===== MIXER SCENE MANAGER MODAL (Save/Recall Venue & Stage Presets) ===== -->
+  <div id="scSceneModal" class="sc-scene-backdrop" role="dialog" aria-modal="true" aria-labelledby="scSceneModalTitle" aria-hidden="true">
+    <div class="sc-scene-dialog">
+      <div class="sc-scene-head">
+        <div>
+          <h3 id="scSceneModalTitle" style="margin:0;font-size:0.96rem;letter-spacing:0.04em;">💾 MIXER SCENES (ซีนมิกเซอร์)</h3>
+          <div class="dim-txt" style="font-size:0.72rem;margin-top:2px;">บันทึกและเรียกคืนค่า Fader ทุกช่อง, Mute/Solo, 4-Band EQ, Reverb และ Master ตามสถานที่หรือเวที</div>
+        </div>
+        <button type="button" id="btnCloseScSceneModal" class="btn-sm" aria-label="ปิดหน้าต่างซีน">✕</button>
+      </div>
+      <div class="sc-scene-save-row">
+        <input id="scSceneNameInput" type="text" maxlength="48" placeholder="ตั้งชื่อซีน เช่น ผับในเมือง, เวทีกลางแจ้ง, อะคูสติก..." aria-label="ชื่อซีนใหม่" />
+        <button type="button" id="btnScSceneSaveNew" class="btn-sm btn-on">+ บันทึกซีนใหม่</button>
+      </div>
+      <div id="scSceneList" class="sc-scene-list"></div>
+      <div class="sc-scene-foot">
+        <span class="dim-txt" style="font-size:0.72rem;">รีเซ็ตค่ามิกเซอร์ทั้งหมดกลับค่าเริ่มต้น (0.0 dB)</span>
+        <button type="button" id="btnScMasterReset" class="btn-sm btn-stop" title="รีเซ็ต Master + Fader ทุกช่องกลับค่าเริ่มต้น">↺ รีเซ็ตมิกเซอร์ทั้งหมด</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./js/app.js?v=1.1.14" defer></script>
 </body>
 </html>

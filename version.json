@@ -1,9 +1,24 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.1.13",
-  "releaseDate": "2026-12-14",
-  "summary": "STAGE CONSOLE 1.1.13 — แก้บัคมิกเซอร์ทั้งระบบ: MAIN OUT ที่ 0 ไม่เด้งกลับ, SFX ควบคุมแพดครบ 64 แพด, Reverb ไม่รั่วข้ามแชนแนล, PERC ไม่ถูกบังคับ L+R และ Mute/Solo ไม่ล้างค่า Gain",
+  "version": "1.1.14",
+  "releaseDate": "2026-12-15",
+  "summary": "STAGE CONSOLE 1.1.14 — อัปเกรดสมดุลเสียงทั้งระบบ: Dual-Mono Master Limiter แยก L/R อิสระ, Percussion Bus Compressor + ไดนามิกธรรมชาติ, ปรับจูนเมโทรนอม 12 ชุด + Synth, AUTO NORM เป้า -14 LUFS และขยายเฮดรูมเฟดเดอร์ถึง +6.0 dB",
   "changelog": [
+    {
+      "version": "1.1.14",
+      "date": "2026-12-15",
+      "title": "Audio Balance Upgrade — Dual-Mono Limiter, Percussion Groove/Bus, Metronome Trim, -14 LUFS Auto-Norm & +6 dB Faders",
+      "added": [
+        "True Dual-Mono Master Limiters แยก L/R อิสระก่อนรวมสเตอริโอ (เสียงคลิกข้างหนึ่งไม่กดทับเสียงดนตรี PA อีกข้าง)",
+        "ใส่ Bus Compressor (-12 dB / 3:1) + Makeup Gain (+2.2 dB) บนช่อง PERC ให้จังหวะแน่นและพุ่งชัดขึ้น",
+        "ตารางจูนความดังเมโทรนอมรายชุด (METRO_KIT_TRIM_DB) ครบทั้ง 12 ชุด + Synth ให้บาลานซ์ใกล้เคียง DATA CLICK (-6 dBFS)",
+        "ขยายช่วงบูสต์เฟดเดอร์ทุกช่องและ MAIN OUT ถึง +6.0 dB (max 2.0, จุด 0.0 dB Unity อยู่กึ่งกลาง 50%)"
+      ],
+      "fixed": [
+        "เครื่องเพอร์คัสชันหลายเลเยอร์ไม่ถูกลดทอนซ้ำซ้อนและไม่ถูกกรอง Lowpass จนทึบ (คงไว้เฉพาะชิ้นเลเยอร์เดียว) พร้อมตั้ง Auto-Balance เริ่มต้นเป็น OFF และใช้ Pop/Live เป็นจุดอ้างอิง",
+        "AUTO NORM ข้ามช่วงเงียบ (< 0.003) ไม่ให้ความเงียบดึงค่า RMS ตก และจูนเป้า -14 LUFS พร้อมรองรับช่วงเกน 0.15–2.0"
+      ]
+    },
     {
       "version": "1.1.13",
       "date": "2026-12-14",

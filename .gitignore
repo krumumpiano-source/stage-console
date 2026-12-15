@@ -6,3 +6,6 @@ worker/node_modules/
 audio/_orig_*/
 audio/_new_*/
 PORT-MIXER-PLAN.md
+audio-test-results/
+__pycache__/
+*.pyc
