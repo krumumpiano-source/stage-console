@@ -3781,26 +3781,26 @@
       padding: 8px 10px;
     }
     #rightPane[data-mode-theme="metronome"] .mpc-top-sec {
-      flex: 1 1 auto;
+      flex: 1 0 auto;
       display: flex;
       flex-direction: column;
-      min-height: 118px;
+      min-height: 0;
     }
     #rightPane[data-mode-theme="metronome"] .clock-sec,
     #rightPane[data-mode-theme="metronome"] #view-metronome {
       flex-shrink: 0;
     }
     #rightPane[data-mode-theme="metronome"] .sfx-grid {
-      flex: 1 1 auto;
-      grid-template-rows: repeat(2, minmax(46px, 1fr));
+      flex: 1 0 auto;
+      grid-template-rows: repeat(2, minmax(44px, 1fr));
       align-content: stretch;
       gap: 6px;
       padding: 6px;
     }
     #rightPane[data-mode-theme="metronome"] .sfx-pad {
       height: 100%;
-      min-height: 46px;
-      padding: 6px 8px 7px;
+      min-height: 44px;
+      padding: 5px 7px 6px;
       justify-content: space-between;
     }
     #rightPane[data-mode-theme="metronome"] .sfx-pad-name {
@@ -3810,6 +3810,9 @@
       border-bottom: 1px dashed rgba(255, 255, 255, 0.12);
       padding-bottom: 2px;
       margin-bottom: 2px;
+      flex-wrap: nowrap;
+      white-space: nowrap;
+      overflow: hidden;
     }
     .sfx-pad.is-hold-pad .sfx-pad-top {
       border-bottom-color: rgba(245, 158, 11, 0.32);
