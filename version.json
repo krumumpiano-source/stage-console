@@ -1,9 +1,19 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.1.14",
+  "version": "1.1.15",
   "releaseDate": "2026-12-15",
-  "summary": "STAGE CONSOLE 1.1.14 — อัปเกรดสมดุลเสียงทั้งระบบ: Dual-Mono Master Limiter แยก L/R อิสระ, Percussion Bus Compressor + ไดนามิกธรรมชาติ, ปรับจูนเมโทรนอม 12 ชุด + Synth, AUTO NORM เป้า -14 LUFS และขยายเฮดรูมเฟดเดอร์ถึง +6.0 dB",
+  "summary": "STAGE CONSOLE 1.1.15 — แก้เลย์เอาต์หน้ามิกเซอร์บน iPad: จำกัดความสูงกรอบ EQ ไม่ให้ดันเฟดเดอร์ตกขอบ แสดงปุ่ม MAIN OUT + แถบเฟดเดอร์ครบทั้ง 8 ช่องเต็มหน้าจอ",
   "changelog": [
+    {
+      "version": "1.1.15",
+      "date": "2026-12-15",
+      "title": "iPad Mixer Layout Fix — Full-Height Faders & Unclipped MAIN OUT",
+      "added": [],
+      "fixed": [
+        "จำกัดความสูงกรอบกราฟ LIVE 4-BAND EQ (132–184px) ไม่ให้ยืดดันแถวเฟดเดอร์และปุ่มด้านล่างตกขอบบนหน้าจอ iPad",
+        "ปลดล็อก flex/min-height ของช่อง MAIN OUT และ FX REVERB ให้แสดงครบทุกปุ่มและเพิ่มระยะลากเฟดเดอร์บน iPad"
+      ]
+    },
     {
       "version": "1.1.14",
       "date": "2026-12-15",

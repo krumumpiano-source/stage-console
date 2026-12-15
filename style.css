@@ -6978,7 +6978,12 @@ body.sc-mixer-full #rightPane { width: 100%; }
    Reverb Send — reverb/mix still available on the FX return strip. */
 .rb-mix-console .s1-toolbar { display: none; }
 .rb-mix-console .stage-ch-quickbar { display: none; }
-.rb-mix-console .stage-eq-curve-box { height: auto; min-height: 224px; max-height: none; flex: 1 1 auto; }
+.rb-mix-console .stage-eq-curve-box {
+  height: clamp(132px, 23vh, 184px);
+  min-height: 132px;
+  max-height: 184px;
+  flex: 0 0 auto;
+}
 /* Move the active-band GAIN/FREQ/Q panel to the RIGHT as a vertical column; the
    EQ/RTA graph stays on the LEFT, narrower width but still tall — so both fit the screen. */
 .rb-mix-console .stage-eq-panel {
@@ -7035,16 +7040,17 @@ body.sc-mixer-full #rightPane > .pane-head .seg-tabs { margin-left: 0; }
   min-width: 72px;
   max-width: none;
 }
-.rb-mix-console .s1-fader-deck { flex-direction: row; align-items: stretch; flex: 1 1 auto; min-height: 140px; gap: 6px; }
-.rb-mix-console .s1-channels-scroll { flex: 1 1 auto; min-width: 0; }
+.rb-mix-console .s1-fader-deck { flex-direction: row; align-items: stretch; flex: 1 1 0; min-height: 0; gap: 6px; }
+.rb-mix-console .s1-channels-scroll { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
+.rb-mix-console .s1-channels-scroll .s1-fader-bank { height: 100%; }
 /* Vertical compaction: fit the whole mixer on screen without vertical scrolling */
 .rb-mix-console .stage-eq-panel { padding: 5px 8px !important; }
-.rb-mix-console .stage-eq-curve-box { height: auto; }
 .rb-mix-console .stage-layer-bar { margin-top: 0; margin-bottom: 0; }
 .rb-mix-console .fader-strip,
 .rb-mix-console .s1-fx-strip,
-.rb-mix-console .s1-master-strip { padding-top: 4px; padding-right: 4px; padding-bottom: 4px; padding-left: 4px; }
-.rb-mix-console .s1-fader-deck .v-fader-well { min-height: 88px; flex: 1 1 auto; height: auto; }
+.rb-mix-console .s1-master-strip { padding-top: 4px; padding-right: 4px; padding-bottom: 4px; padding-left: 4px; min-height: 0; }
+.rb-mix-console .s1-fader-deck .v-fader-well { min-height: 64px; flex: 1 1 0; height: auto; }
+.rb-mix-console .s1-master-fader-area { flex: 1 1 0; min-height: 0; }
 .rb-mix-console .s1-fader-bank { padding: 4px; gap: 5px; }
 .rb-mix-console .s1-toolbar { padding-top: 2px; padding-bottom: 2px; }
 /* Keep the LIVE 4-BAND EQ head (RTA/HPF/LPF/Preset/Flat/EQ) on a single line so the
@@ -7074,7 +7080,7 @@ body.sc-mixer-full #rightPane > .pane-head .seg-tabs { margin-left: 0; }
 .rb-mix-console .s1-fx-strip .s1-ch-identity { padding: 2px 0; gap: 3px; }
 .rb-mix-console .s1-fx-strip .s1-fx-param-box { padding: 2px 3px; }
 .rb-mix-console .s1-fx-strip .v-fader-well,
-.rb-mix-console .s1-master-strip .v-fader-well { min-height: 0; height: auto; flex: 1 1 0; }
+.rb-mix-console .s1-master-strip .v-fader-well { min-height: 52px; height: auto; flex: 1 1 0; }
 .rb-mix-console .s1-fx-scribble,
 .rb-mix-console .s1-master-scribble { padding: 3px 4px; font-size: 0.62rem; }
 .rb-mix-console .s1-fx-strip .s1-quick-fx-row button,
