@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.2 — จูน Soft-Ceiling -2.5 dBFS สำหรับเปิด Volume iPad 100% + Belkin และลดโหลด Main Thread บน iPad",
+  "summary": "STAGE CONSOLE 1.2.3 — เพิ่มปุ่ม AUDIO TEST ในหน้ามิกเซอร์เพื่อวัดค่า Sample Rate และคุณภาพ Resampling จริงบน iPad",
   "changelog": [
+    {
+      "version": "1.2.3",
+      "date": "2026-12-16",
+      "title": "On-Device iPad Sample Rate & Resampling Diagnostic",
+      "added": [
+        "เพิ่มปุ่ม 🧪 AUDIO TEST ในหน้ามิกเซอร์เพื่อตรวจวัด AudioContext sampleRate, Latency และคุณภาพการแปลง 44.1→48 kHz ของ WebKit บนตัวเครื่อง iPad โดยตรง"
+      ],
+      "fixed": []
+    },
     {
       "version": "1.2.2",
       "date": "2026-12-16",

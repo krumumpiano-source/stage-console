@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.2';
+    const APP_VERSION = '1.2.3';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -3924,6 +3924,167 @@
         if (p && typeof p.then === 'function') p.then(resolve, reject);
       });
     }
+
+    // ===== On-device sample-rate-conversion (SRC) quality test (button: MIXER > AUDIO TEST) =====
+    // Measures how cleanly THIS device's WebKit converts the bundled 44.1 kHz samples to 48 kHz,
+    // by comparing against a windowed-sinc reference computed in JS (and against plain linear
+    // interpolation as the "bad converter" yardstick).
+    function scDiagParseWav(ab) {
+      const dv = new DataView(ab);
+      const tag = (o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+      if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('not a WAV file');
+      let o = 12, fmt = null, dataOff = -1, dataLen = 0;
+      while (o + 8 <= dv.byteLength) {
+        const id = tag(o), sz = dv.getUint32(o + 4, true);
+        if (id === 'fmt ') fmt = { ch: dv.getUint16(o + 10, true), sr: dv.getUint32(o + 12, true), bits: dv.getUint16(o + 22, true) };
+        else if (id === 'data') { dataOff = o + 8; dataLen = Math.min(sz, dv.byteLength - dataOff); break; }
+        o += 8 + sz + (sz & 1);
+      }
+      if (!fmt || dataOff < 0) throw new Error('bad WAV header');
+      const bps = fmt.bits / 8, frames = Math.floor(dataLen / (bps * fmt.ch));
+      const x = new Float64Array(frames);
+      for (let i = 0; i < frames; i++) {
+        const p = dataOff + i * bps * fmt.ch;
+        let v;
+        if (fmt.bits === 16) v = dv.getInt16(p, true) / 32768;
+        else if (fmt.bits === 24) { let t = dv.getUint8(p) | (dv.getUint8(p + 1) << 8) | (dv.getUint8(p + 2) << 16); if (t & 0x800000) t -= 0x1000000; v = t / 8388608; }
+        else if (fmt.bits === 32) v = dv.getInt32(p, true) / 2147483648;
+        else v = (dv.getUint8(p) - 128) / 128;
+        x[i] = v;
+      }
+      return { sr: fmt.sr, x };
+    }
+    function scDiagSincResample(x, srIn, srOut) {
+      const nOut = Math.floor(x.length * srOut / srIn);
+      const out = new Float64Array(nOut);
+      const ratio = srIn / srOut;
+      const fc = 0.99 * Math.min(1, srOut / srIn);
+      const HW = 48;
+      for (let j = 0; j < nOut; j++) {
+        const t = j * ratio, i0 = Math.floor(t);
+        let acc = 0, wsum = 0;
+        for (let k = -HW + 1; k <= HW; k++) {
+          const idx = i0 + k;
+          const u = t - idx;
+          const s = Math.abs(u) < 1e-12 ? fc : Math.sin(Math.PI * fc * u) / (Math.PI * u);
+          const v = u / HW;
+          const w = 0.35875 + 0.48829 * Math.cos(Math.PI * v) + 0.14128 * Math.cos(2 * Math.PI * v) + 0.01168 * Math.cos(3 * Math.PI * v);
+          const h = s * w;
+          wsum += h;
+          if (idx >= 0 && idx < x.length) acc += x[idx] * h;
+        }
+        out[j] = acc / wsum;
+      }
+      return out;
+    }
+    function scDiagLinResample(x, srIn, srOut) {
+      const nOut = Math.floor(x.length * srOut / srIn);
+      const out = new Float64Array(nOut);
+      for (let j = 0; j < nOut; j++) {
+        const t = j * srIn / srOut, i0 = Math.floor(t), f = t - i0;
+        const a = x[i0], b = (i0 + 1 < x.length) ? x[i0 + 1] : a;
+        out[j] = a + (b - a) * f;
+      }
+      return out;
+    }
+    function scDiagLpf(x, rate, fcHz) {
+      const M = 64, h = new Float64Array(2 * M + 1), fc = fcHz / rate;
+      let s = 0;
+      for (let n = -M; n <= M; n++) {
+        const sinc = n === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * n) / (Math.PI * n);
+        const w = 0.42 + 0.5 * Math.cos(Math.PI * n / M) + 0.08 * Math.cos(2 * Math.PI * n / M);
+        h[n + M] = sinc * w; s += h[n + M];
+      }
+      for (let i = 0; i < h.length; i++) h[i] /= s;
+      const y = new Float64Array(x.length);
+      for (let i = M; i < x.length - M; i++) {
+        let acc = 0;
+        for (let k = -M; k <= M; k++) acc += x[i + k] * h[k + M];
+        y[i] = acc;
+      }
+      return y;
+    }
+    function scDiagSnr(ref, test, rate) {
+      const n = Math.min(ref.length, test.length);
+      const a = scDiagLpf(ref.subarray(0, n), rate, 18000);
+      const b = scDiagLpf(test.subarray(0, n), rate, 18000);
+      let best = -Infinity;
+      for (let lag = -3; lag <= 3; lag++) {
+        let se = 0, ss = 0;
+        for (let i = 300; i < n - 300; i++) {
+          const j = i + lag;
+          if (j < 0 || j >= n) continue;
+          const d = b[j] - a[i];
+          se += d * d; ss += a[i] * a[i];
+        }
+        const snr = 10 * Math.log10((ss + 1e-20) / (se + 1e-20));
+        if (snr > best) best = snr;
+      }
+      return best;
+    }
+    async function runAudioDiag() {
+      let ov = document.getElementById('scDiagOverlay');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'scDiagOverlay';
+        ov.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:rgba(0,0,0,.95);color:#e8e8e8;padding:14px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace;';
+        ov.innerHTML = '<button type="button" id="scDiagClose" style="font-size:16px;padding:8px 14px;margin-bottom:8px">✕ CLOSE</button><pre id="scDiagOut" style="white-space:pre-wrap;margin:0"></pre>';
+        document.body.appendChild(ov);
+        ov.querySelector('#scDiagClose').addEventListener('click', () => { ov.style.display = 'none'; });
+      }
+      ov.style.display = 'block';
+      const outEl = ov.querySelector('#scDiagOut');
+      const lines = [];
+      const log = (s) => { lines.push(s); outEl.textContent = lines.join('\n'); };
+      const verdict = (v) => (v == null ? 'n/a' : (v >= 55 ? v.toFixed(1) + ' dB  ✅ ดี' : (v >= 40 ? v.toFixed(1) + ' dB  ⚠️ พอใช้' : v.toFixed(1) + ' dB  ❌ แย่ (เสียงกรอบ/ซ่า)')));
+      try {
+        await initAudioGraph();
+        await ensureAudioRunning();
+        log('STAGE CONSOLE v' + APP_VERSION + ' · AUDIO TEST');
+        log('AudioContext = ' + audioCtx.sampleRate + ' Hz · state=' + audioCtx.state);
+        log('baseLatency=' + (audioCtx.baseLatency != null ? (audioCtx.baseLatency * 1000).toFixed(1) + 'ms' : 'n/a') + '  outputLatency=' + (audioCtx.outputLatency != null ? (audioCtx.outputLatency * 1000).toFixed(1) + 'ms' : 'n/a'));
+        log('');
+        const rates = Array.from(new Set([audioCtx.sampleRate, 48000]));
+        for (const name of ['chaab-md-open', 'guiro-1-mid']) {
+          const resp = await fetch('./audio/' + name + '.wav');
+          const ab = await resp.arrayBuffer();
+          const wav = scDiagParseWav(ab);
+          const x = wav.x.subarray(0, Math.min(wav.x.length, wav.sr));
+          log('● ' + name + '.wav  (' + wav.sr + ' Hz, ' + (wav.x.length / wav.sr).toFixed(2) + ' s)');
+          for (const rate of rates) {
+            if (rate === wav.sr) { log('  → ' + rate + ' Hz: ไม่ต้องแปลง sample rate'); continue; }
+            log('  → แปลงเป็น ' + rate + ' Hz ... กำลังคำนวณ');
+            await new Promise((r) => setTimeout(r, 30));
+            const ref = scDiagSincResample(x, wav.sr, rate);
+            const lin = scDiagLinResample(x, wav.sr, rate);
+            const snrLin = scDiagSnr(ref, lin, rate);
+            let snrDec = null, snrPlay = null;
+            try {
+              const offD = new OfflineAudioContext(1, 1, rate);
+              const dec = await decodeAudio(offD, ab.slice(0));
+              snrDec = scDiagSnr(ref, dec.getChannelData(0).subarray(0, ref.length), rate);
+            } catch (e) { log('     decode error: ' + (e && e.message)); }
+            try {
+              const b = audioCtx.createBuffer(1, x.length, wav.sr);
+              b.getChannelData(0).set(x);
+              const offP = new OfflineAudioContext(1, ref.length + 512, rate);
+              const s = offP.createBufferSource();
+              s.buffer = b; s.connect(offP.destination); s.start(0);
+              const r2 = await offP.startRendering();
+              snrPlay = scDiagSnr(ref, r2.getChannelData(0).subarray(0, ref.length), rate);
+            } catch (e) { log('     playback error: ' + (e && e.message)); }
+            log('     อ้างอิง "linear interpolation" = ' + snrLin.toFixed(1) + ' dB');
+            log('     decodeAudioData      : ' + verdict(snrDec));
+            log('     แปลงตอนเล่น (source) : ' + verdict(snrPlay));
+          }
+          log('');
+        }
+        log('✓ เสร็จ — แคปหน้าจอนี้ส่งให้ดูได้เลยครับ');
+      } catch (e) {
+        log('ERROR: ' + (e && e.message ? e.message : e));
+      }
+    }
+    document.getElementById('btnScAudioDiag')?.addEventListener('click', () => { runAudioDiag(); });
 
     function applyPanicMuteGain() {
       if (audioCtx && masterSafetyGain) {

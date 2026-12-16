@@ -2,7 +2,7 @@
   "id": "./",
   "name": "STAGE CONSOLE",
   "short_name": "STAGE CONSOLE",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Live stage console for data backing tracks, precision metronome, and 3-layer percussion on iPad.",
   "start_url": "./index.html",
   "scope": "./",
