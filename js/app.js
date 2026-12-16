@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.5';
+    const APP_VERSION = '1.2.6';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -4386,9 +4386,11 @@
     function applyClickGains(atTime = null) {
       if (!audioCtx || !clickGainL || !clickGainR) return;
       const now = audioCtx.currentTime;
-      // Fader value is the single source of truth (0% = channel off)
-      const valL = state.isDataPlaying ? 0 : Math.max(0, Number(state.gainL) || 0) * METRO_CLICK_TRIM;
-      const valR = state.isDataPlaying ? 0 : Math.max(0, Number(state.gainR) || 0) * METRO_CLICK_TRIM;
+      // Strict click-channel isolation: metronome/voice-count ONLY outputs on the selected click
+      // side (R by default, L if clickChannel === 'L') and is hard-zeroed on the PA side.
+      const clickOnL = isClickOnLeft();
+      const valL = (state.isDataPlaying || !clickOnL) ? 0 : Math.max(0, Number(state.gainL) || 0) * METRO_CLICK_TRIM;
+      const valR = (state.isDataPlaying || clickOnL)  ? 0 : Math.max(0, Number(state.gainR) || 0) * METRO_CLICK_TRIM;
       if (atTime !== null && atTime > now) {
         clickGainL.gain.cancelScheduledValues(atTime);
         clickGainR.gain.cancelScheduledValues(atTime);
@@ -14971,7 +14973,7 @@
     else if (id === 'metro') {
       // The METRO fader is a LEVEL trim for the click side only.
       // The other side keeps whatever the user set on the L/R faders in SETUP.
-      if ((state.clickChannel === 'L')) state.gainL = v; else state.gainR = v;
+      if (state.clickChannel === 'L') { state.gainL = v; state.gainR = 0; } else { state.gainR = v; state.gainL = 0; }
       try { applyClickGains(); } catch (_) {}
     }
     else if (id === 'perc') {
@@ -15597,7 +15599,7 @@
       scGain[k] = v;
       state.busPan[k] = 0;
       if (k === 'perc') { state.percGainL = (state.clickChannel === 'R') ? v : 0; state.percGainR = (state.clickChannel === 'R') ? 0 : v; }
-      if (k === 'metro') { if (state.clickChannel === 'L') state.gainL = v; else state.gainR = v; }
+      if (k === 'metro') { if (state.clickChannel === 'L') { state.gainL = v; state.gainR = 0; } else { state.gainR = v; state.gainL = 0; } }
       applyStrip(k);
     });
     state.masterOutGain = 1; masterOn = true;

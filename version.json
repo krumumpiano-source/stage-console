@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.5 — Full Audio Diagnostic Suite บน iPad (ตรวจ SRC ครบทุกกลุ่มเสียง, Soft-Ceiling, L/R Bleed, Stacked Stress, Clock Jitter + ปุ่มฟังเทียบ A/B)",
+  "summary": "STAGE CONSOLE 1.2.6 — ล็อกเมโทรนอมให้ออกเฉพาะฝั่งคลิก (ไม่รั่วเข้าฝั่งซ้าย PA)",
   "changelog": [
+    {
+      "version": "1.2.6",
+      "date": "2026-12-16",
+      "title": "Strict Metronome Click-Channel Isolation",
+      "added": [],
+      "fixed": [
+        "บังคับตัดเกนฝั่ง PA เป็น 0 ใน applyClickGains(), applyStrip('metro') และ Reset เพื่อไม่ให้เมโทรนอมหรือ Voice Count รั่วออกฝั่งซ้ายเมื่อเลือก Click Channel เป็น R"
+      ]
+    },
     {
       "version": "1.2.5",
       "date": "2026-12-16",
