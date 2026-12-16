@@ -5,6 +5,8 @@ worker/node_modules/
 # Local sampling backups / scratch (do not deploy)
 audio/_orig_*/
 audio/_new_*/
+audio/_stage1_backup/
+audio/_stage2_backup/
 PORT-MIXER-PLAN.md
 audio-test-results/
 __pycache__/
