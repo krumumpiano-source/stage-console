@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.16';
+    const APP_VERSION = '1.1.17';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -200,15 +200,21 @@
         // Post-EQ output stage: this is where MUTE/SOLO (and the reverb send / RTA tap) live,
         // so the channel fader value itself is never modified by mute/solo.
         const out = scCtx.createGain();
+        out.channelCount = 1;
+        out.channelCountMode = 'explicit';
+        out.channelInterpretation = 'speakers';
         out.gain.value = 1;
-        let cur = g;
-        [...tone, ...hpf, ...eq, ...lpf].forEach((n) => { cur.connect(n); cur = n; });
+        let eqEntry = g;
+        tone.forEach((n) => { eqEntry.connect(n); eqEntry = n; });
         let busComp = null;
         let busMakeup = null;
+        let eqExit = out;
         if (key === 'perc') {
           busComp = scCtx.createDynamicsCompressor();
-          busComp.channelCount = 1;
-          busComp.channelCountMode = 'explicit';
+          // Keep native stereo-safe clamped-max on DynamicsCompressorNode to avoid WebKit/iPadOS
+          // mono-compressor crackling; busMakeup downmixes [x,x] -> x at exact unity gain.
+          busComp.channelCount = 2;
+          busComp.channelCountMode = 'clamped-max';
           busComp.channelInterpretation = 'speakers';
           busComp.threshold.value = -12;
           busComp.knee.value = 6;
@@ -216,39 +222,66 @@
           busComp.attack.value = 0.008;
           busComp.release.value = 0.12;
           busMakeup = scCtx.createGain();
+          busMakeup.channelCount = 1;
+          busMakeup.channelCountMode = 'explicit';
+          busMakeup.channelInterpretation = 'speakers';
           busMakeup.gain.value = Math.pow(10, -1.5 / 20); // -1.5 dB internal bus calibration (matches -14 LUFS DATA without 0 dBFS groove clipping; UI fader stays 0.0 dB)
-          cur.connect(busComp);
           busComp.connect(busMakeup);
-          cur = busMakeup;
+          busMakeup.connect(out);
+          eqExit = busComp;
         }
-        cur.connect(out);
+        // Start bypassed (eqEntry -> eqExit); scApplyBusEq() inserts only active EQ/HPF/LPF stages.
+        eqEntry.connect(eqExit);
         out.connect(end);
-        return { tone, hpf, eq, lpf, comp: busComp, makeup: busMakeup, out };
+        return { tone, hpf, eq, lpf, comp: busComp, makeup: busMakeup, out, eqEntry, eqExit, _chain: [] };
       };
       const prevNs = scBusEqNodes[key];
       if (prevNs) {
-        ['L', 'R'].forEach((side) => { try { prevNs[side]?.out?.disconnect(); } catch (_) {} });
+        ['L', 'R'].forEach((side) => {
+          const sn = prevNs[side];
+          if (!sn) return;
+          try { sn.out?.disconnect(); } catch (_) {}
+          try { sn.comp?.disconnect(); } catch (_) {}
+          try { sn.makeup?.disconnect(); } catch (_) {}
+          (sn.tone || []).forEach((n) => { try { n.disconnect(); } catch (_) {} });
+          (sn._chain || []).forEach((n) => { try { n.disconnect(); } catch (_) {} });
+        });
       }
       scBusEqNodes[key] = { L: mk(gL, endL, 'L'), R: mk(gR, endR, 'R') };
       scApplyBusMuteSolo(key);
+    }
+    function scRewireBusEqSide(sn, activeNodes) {
+      if (!sn || !sn.eqEntry || !sn.eqExit) return;
+      const prev = sn._chain || [];
+      if (prev.length === activeNodes.length && prev.every((n, i) => n === activeNodes[i])) return;
+      try { sn.eqEntry.disconnect(prev.length ? prev[0] : sn.eqExit); } catch (_) {}
+      prev.forEach((n) => { try { n.disconnect(); } catch (_) {} });
+      let cur = sn.eqEntry;
+      activeNodes.forEach((n) => { cur.connect(n); cur = n; });
+      cur.connect(sn.eqExit);
+      sn._chain = activeNodes;
     }
     function scApplyBusEq(key) {
       const s = scBusEq[key]; const ns = scBusEqNodes[key];
       if (!scCtx || !s || !ns) return;
       const now = scCtx.currentTime;
       const bypassed = !s.on;
+      const maxNyqSafe = Math.min(20000, (scCtx.sampleRate || 44100) * 0.45);
       // 4-band parametric EQ
+      const activeEqIdx = [];
       EB_DEFAULTS.forEach((d, i) => {
         const b = s.bands[i] || d;
         const effOn = !bypassed && b.enabled !== false;
+        if (effOn) activeEqIdx.push(i);
         const g = effOn ? b.gain : 0;
         const effType = effOn ? b.type : 'peaking';
+        const freq = Math.max(20, Math.min(maxNyqSafe, Number(b.freq) || d.freq));
         ['L', 'R'].forEach((side) => {
           const sn = ns[side]; if (!sn) return;
           const n = sn.eq[i];
-          n.type = effType;
+          if (n.type !== effType) n.type = effType;
           n.gain.setTargetAtTime(g, now, 0.01);
-          n.frequency.setTargetAtTime(b.freq, now, 0.01);
+          n.frequency.setTargetAtTime(freq, now, 0.01);
           n.Q.setTargetAtTime(b.Q, now, 0.01);
         });
       });
@@ -257,24 +290,27 @@
       const hpfFreq = Math.max(20, Math.min(500, Number(s.hpfFreq) || 30));
       // Multi-stage Butterworth LPF (High-Cut)
       const lpfSpec = (!bypassed && s.lpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.lpfSlope)] || []) : [];
-      const lpfFreq = Math.max(1000, Math.min(20000, Number(s.lpfFreq) || 18000));
+      const lpfFreq = Math.max(1000, Math.min(maxNyqSafe, Number(s.lpfFreq) || 18000));
       ['L', 'R'].forEach((side) => {
         const sn = ns[side]; if (!sn) return;
-        sn.hpf.forEach((node, i) => {
-          const spec = hpfSpec[i];
-          if (!spec) { if (node.type !== 'peaking') node.type = 'peaking'; node.gain.setTargetAtTime(0, now, 0.015); return; }
+        const activeNodes = [];
+        hpfSpec.forEach((spec, i) => {
+          const node = sn.hpf[i]; if (!node) return;
           if (node.type !== 'highpass') node.type = 'highpass';
-          node.frequency.setTargetAtTime(Math.max(18, Math.min(20000, hpfFreq * spec.mult)), now, 0.015);
+          node.frequency.setTargetAtTime(Math.max(18, Math.min(maxNyqSafe, hpfFreq * spec.mult)), now, 0.015);
           node.Q.setTargetAtTime(spec.q, now, 0.015);
+          activeNodes.push(node);
         });
-        sn.lpf.forEach((node, i) => {
-          const spec = lpfSpec[i];
-          if (!spec) { if (node.type !== 'peaking') node.type = 'peaking'; node.gain.setTargetAtTime(0, now, 0.015); return; }
+        activeEqIdx.forEach((i) => { if (sn.eq[i]) activeNodes.push(sn.eq[i]); });
+        lpfSpec.forEach((spec, i) => {
+          const node = sn.lpf[i]; if (!node) return;
           if (node.type !== 'lowpass') node.type = 'lowpass';
           const invMult = spec.mult ? (1 / spec.mult) : 1.0;
-          node.frequency.setTargetAtTime(Math.max(800, Math.min(21000, lpfFreq * invMult)), now, 0.015);
+          node.frequency.setTargetAtTime(Math.max(800, Math.min(maxNyqSafe, lpfFreq * invMult)), now, 0.015);
           node.Q.setTargetAtTime(spec.q, now, 0.015);
+          activeNodes.push(node);
         });
+        scRewireBusEqSide(sn, activeNodes);
       });
     }
     function scApplyAllBusEq() { Object.keys(scBusEq).forEach((k) => scApplyBusEq(k)); }
@@ -337,6 +373,9 @@
     let scRevSendL = null, scRevSendR = null;
     let scRevConvolverL = null, scRevConvolverR = null;
     let scRevWetL = null, scRevWetR = null;
+    let scRevConnected = false;
+    let scRevDisconnectTimer = null;
+    let scRevImpulseDirty = false;
     const scRevTaps = [];
     function scEnsureRevState() {
       if (!state.busRev) state.busRev = { data: 0, metro: 0, perc: 0, sfx: 0 };
@@ -367,15 +406,24 @@
     function scBuildReverbGraph() {
       if (!scCtx) return;
       scEnsureRevState();
-      scRevSendL = scCtx.createGain(); scRevSendL.gain.value = 0.6;
-      scRevSendR = scCtx.createGain(); scRevSendR.gain.value = 0.6;
-      scRevConvolverL = scCtx.createConvolver(); scRevConvolverL.buffer = scMakeRevImpulse(scCtx, state.revDecay);
-      scRevConvolverR = scCtx.createConvolver(); scRevConvolverR.buffer = scMakeRevImpulse(scCtx, state.revDecay);
+      const setMono = (n) => {
+        n.channelCount = 1;
+        n.channelCountMode = 'explicit';
+        n.channelInterpretation = 'speakers';
+        return n;
+      };
+      scRevSendL = setMono(scCtx.createGain()); scRevSendL.gain.value = 0.6;
+      scRevSendR = setMono(scCtx.createGain()); scRevSendR.gain.value = 0.6;
+      scRevConvolverL = setMono(scCtx.createConvolver()); scRevConvolverL.buffer = scMakeRevImpulse(scCtx, state.revDecay);
+      scRevConvolverR = setMono(scCtx.createConvolver()); scRevConvolverR.buffer = scMakeRevImpulse(scCtx, state.revDecay);
       scRevConvolverL.normalize = true; scRevConvolverR.normalize = true;
-      scRevWetL = scCtx.createGain(); scRevWetL.gain.value = 0;
-      scRevWetR = scCtx.createGain(); scRevWetR.gain.value = 0;
-      scRevSendL.connect(scRevConvolverL); scRevConvolverL.connect(scRevWetL);
-      scRevSendR.connect(scRevConvolverR); scRevConvolverR.connect(scRevWetR);
+      scRevWetL = setMono(scCtx.createGain()); scRevWetL.gain.value = 0;
+      scRevWetR = setMono(scCtx.createGain()); scRevWetR.gain.value = 0;
+      // Leave convolvers disconnected until Reverb is actually turned ON (avoids continuous
+      // dual-FFT convolution load on iPadOS WebKit's real-time audio thread when Reverb is OFF).
+      scRevConnected = false;
+      scRevImpulseDirty = false;
+      if (scRevDisconnectTimer) { clearTimeout(scRevDisconnectTimer); scRevDisconnectTimer = null; }
       scEqCreateBus('reverb', scRevWetL, scRevWetR, limiterL, limiterR);
     }
     // (Re)build the per-bus send taps. They tap the POST-EQ / post-fader output, so the
@@ -392,6 +440,9 @@
           const src = ns && ns[side] && ns[side].out;
           if (!src) return;
           const node = scCtx.createGain();
+          node.channelCount = 1;
+          node.channelCountMode = 'explicit';
+          node.channelInterpretation = 'speakers';
           node.gain.value = (state.busRev && state.busRev[key]) || 0;
           src.connect(node);
           node.connect(side === 'L' ? scRevSendL : scRevSendR);
@@ -400,10 +451,41 @@
       });
     }
     function scSetRevWet() {
-      if (!scRevWetL || !scRevWetR || !scCtx) return;
+      if (!scRevWetL || !scRevWetR || !scRevSendL || !scRevSendR || !scRevConvolverL || !scRevConvolverR || !scCtx) return;
       const amount = (state.revOn && !state.revMuted) ? (state.revAmount || 0) : 0;
-      scRevWetL.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
-      scRevWetR.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
+      const active = amount > 0.0001;
+      if (active) {
+        if (scRevDisconnectTimer) { clearTimeout(scRevDisconnectTimer); scRevDisconnectTimer = null; }
+        if (scRevImpulseDirty) {
+          scRevImpulseDirty = false;
+          try {
+            scRevConvolverL.buffer = scMakeRevImpulse(scCtx, state.revDecay);
+            scRevConvolverR.buffer = scMakeRevImpulse(scCtx, state.revDecay);
+          } catch (_) {}
+        }
+        if (!scRevConnected) {
+          scRevSendL.connect(scRevConvolverL); scRevConvolverL.connect(scRevWetL);
+          scRevSendR.connect(scRevConvolverR); scRevConvolverR.connect(scRevWetR);
+          scRevConnected = true;
+        }
+        scRevWetL.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
+        scRevWetR.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
+      } else {
+        scRevWetL.gain.setTargetAtTime(0, scCtx.currentTime, 0.02);
+        scRevWetR.gain.setTargetAtTime(0, scCtx.currentTime, 0.02);
+        if (scRevConnected && !scRevDisconnectTimer) {
+          scRevDisconnectTimer = setTimeout(() => {
+            scRevDisconnectTimer = null;
+            const stillOff = !((state.revOn && !state.revMuted) && (state.revAmount || 0) > 0.0001);
+            if (!stillOff || !scRevConnected) return;
+            try { scRevSendL.disconnect(scRevConvolverL); } catch (_) {}
+            try { scRevConvolverL.disconnect(scRevWetL); } catch (_) {}
+            try { scRevSendR.disconnect(scRevConvolverR); } catch (_) {}
+            try { scRevConvolverR.disconnect(scRevWetR); } catch (_) {}
+            scRevConnected = false;
+          }, 120);
+        }
+      }
     }
     function scApplyRevAll() {
       scEnsureRevState();
@@ -3325,6 +3407,9 @@
     let masterSafetyGain = null;
     let masterOutGainL = null;
     let masterOutGainR = null;
+    let masterPostEqL = null;
+    let masterPostEqR = null;
+    let masterLimiterWired = null;
     let limiterCompL = null;
     let limiterCompR = null;
     let limiterCeilingGainL = null;
@@ -3867,14 +3952,16 @@
     function startBackgroundAudioKeepAlive() {
       try {
         if (!bgKeepAliveEl) {
-          const sr = 8000, n = sr; // 1s silent mono 8-bit WAV
-          const buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+          // 1s silent mono 16-bit PCM WAV at native sample rate (avoids 8kHz->48kHz CoreAudio resampling on iPadOS)
+          const sr = (audioCtx && audioCtx.sampleRate) || 48000;
+          const n = sr;
+          const dataBytes = n * 2;
+          const buf = new ArrayBuffer(44 + dataBytes), v = new DataView(buf);
           const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-          w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVE'); w(12, 'fmt ');
+          w(0, 'RIFF'); v.setUint32(4, 36 + dataBytes, true); w(8, 'WAVE'); w(12, 'fmt ');
           v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-          v.setUint32(24, sr, true); v.setUint32(28, sr, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
-          w(36, 'data'); v.setUint32(40, n, true);
-          new Uint8Array(buf, 44).fill(128);
+          v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+          w(36, 'data'); v.setUint32(40, dataBytes, true);
           const el = document.createElement('audio');
           el.src = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
           el.loop = true; el.setAttribute('playsinline', ''); el.volume = 0.01;
@@ -3931,8 +4018,10 @@
         masterOutGainR.gain.setValueAtTime(initMasterGain, audioCtx.currentTime);
         const makeMasterLimiterComp = () => {
           const comp = audioCtx.createDynamicsCompressor();
-          comp.channelCount = 1;
-          comp.channelCountMode = 'explicit';
+          // Keep native stereo-safe clamped-max on DynamicsCompressorNode to avoid WebKit/iPadOS
+          // mono-compressor crackling; limiterCeilingGainL/R downmixes [x,x] -> x at unity gain.
+          comp.channelCount = 2;
+          comp.channelCountMode = 'clamped-max';
           comp.channelInterpretation = 'speakers';
           comp.threshold.value = 0;
           comp.knee.value = 0;
@@ -3941,6 +4030,9 @@
           comp.release.value = 0.08;
           return comp;
         };
+        masterPostEqL = makeMonoBus();
+        masterPostEqR = makeMonoBus();
+        masterLimiterWired = null;
         limiterCompL = makeMasterLimiterComp();
         limiterCompR = makeMasterLimiterComp();
         limiterCeilingGainL = makeMonoGain();
@@ -3949,13 +4041,12 @@
         limiterCeilingGainR.gain.value = 1;
         mergerNode = audioCtx.createChannelMerger(2);
         // True Dual-Mono Master Limiters: L and R compress independently before stereo merge
+        // (applyLimiterSettings() bypasses limiterCompL/R completely when Limiter is OFF)
         limiterL.connect(masterOutGainL);
-        masterOutGainL.connect(limiterCompL);
-        limiterCompL.connect(limiterCeilingGainL);
+        masterOutGainL.connect(masterPostEqL);
         limiterCeilingGainL.connect(mergerNode, 0, 0);
         limiterR.connect(masterOutGainR);
-        masterOutGainR.connect(limiterCompR);
-        limiterCompR.connect(limiterCeilingGainR);
+        masterOutGainR.connect(masterPostEqR);
         limiterCeilingGainR.connect(mergerNode, 0, 1);
         mergerNode.connect(masterSafetyGain);
         applyLimiterSettings();
@@ -4098,17 +4189,35 @@
     }
 
     // Transparent Master Safety Limiter (DynamicsCompressor as brickwall + output ceiling trim).
-    // OFF = threshold 0 dB + unity ceiling -> fully bypassed (no coloration). ON = user threshold/ceiling.
+    // OFF = true graph bypass (masterPostEq -> limiterCeilingGain) so WebKit does zero compressor DSP.
     function applyLimiterSettings() {
-      if (!audioCtx || !limiterCompL || !limiterCompR || !limiterCeilingGainL || !limiterCeilingGainR) return;
+      if (!audioCtx || !masterPostEqL || !masterPostEqR || !limiterCompL || !limiterCompR || !limiterCeilingGainL || !limiterCeilingGainR) return;
       const on = state.limiterOn === true;
       const thresh = Number.isFinite(state.limiterThresh) ? Math.max(-30, Math.min(0, state.limiterThresh)) : -1;
       const ceil = Number.isFinite(state.limiterCeiling) ? Math.max(-12, Math.min(0, state.limiterCeiling)) : -0.5;
       const effThresh = on ? thresh : 0;
       const effCeilGain = on ? Math.pow(10, ceil / 20) : 1;
       const now = audioCtx.currentTime;
-      limiterCompL.threshold.setTargetAtTime(effThresh, now, 0.005);
-      limiterCompR.threshold.setTargetAtTime(effThresh, now, 0.005);
+      if (masterLimiterWired !== on) {
+        try { masterPostEqL.disconnect(); } catch (_) {}
+        try { masterPostEqR.disconnect(); } catch (_) {}
+        try { limiterCompL.disconnect(); } catch (_) {}
+        try { limiterCompR.disconnect(); } catch (_) {}
+        if (on) {
+          masterPostEqL.connect(limiterCompL);
+          limiterCompL.connect(limiterCeilingGainL);
+          masterPostEqR.connect(limiterCompR);
+          limiterCompR.connect(limiterCeilingGainR);
+        } else {
+          masterPostEqL.connect(limiterCeilingGainL);
+          masterPostEqR.connect(limiterCeilingGainR);
+        }
+        masterLimiterWired = on;
+      }
+      if (on) {
+        limiterCompL.threshold.setTargetAtTime(effThresh, now, 0.005);
+        limiterCompR.threshold.setTargetAtTime(effThresh, now, 0.005);
+      }
       limiterCeilingGainL.gain.setTargetAtTime(effCeilGain, now, 0.01);
       limiterCeilingGainR.gain.setTargetAtTime(effCeilGain, now, 0.01);
     }
@@ -4150,17 +4259,17 @@
       }
       scApplyBusEq('data');
       scApplyBusEq('dataclick');
-      if (masterOutGainL && masterOutGainR && limiterCompL && limiterCompR) {
+      if (masterOutGainL && masterOutGainR && masterPostEqL && masterPostEqR) {
         try { masterOutGainL.disconnect(); } catch (_) {}
         try { masterOutGainR.disconnect(); } catch (_) {}
         if (isClickOnLeft()) {
           // Click on L -> PA is R: insert Master PA EQ on R only; keep L (IEM click) clean direct
-          masterOutGainL.connect(limiterCompL);
-          scEqCreateBus('master', null, masterOutGainR, limiterCompL, limiterCompR);
+          masterOutGainL.connect(masterPostEqL);
+          scEqCreateBus('master', null, masterOutGainR, masterPostEqL, masterPostEqR);
         } else {
           // Click on R -> PA is L: insert Master PA EQ on L only; keep R (IEM click) clean direct
-          scEqCreateBus('master', masterOutGainL, null, limiterCompL, limiterCompR);
-          masterOutGainR.connect(limiterCompR);
+          scEqCreateBus('master', masterOutGainL, null, masterPostEqL, masterPostEqR);
+          masterOutGainR.connect(masterPostEqR);
         }
       }
       scApplyBusEq('sfx');
@@ -4205,6 +4314,11 @@
     function applyPitchRatioToActiveNodes() {
       if (!audioCtx) return;
       const ratio = getEffectiveWorkletPitchRatio();
+      const needsWorklet = pitchWorkletReady && Math.abs(ratio - 1.0) >= 0.0005;
+      if (state.isDataPlaying && needsWorklet && !state.dataPitchNodeL) {
+        relaunchDataAfterTrimChange();
+        return;
+      }
       const now = audioCtx.currentTime;
       state.dataPitchNodeL?.parameters?.get('pitchRatio')?.setTargetAtTime(ratio, now, 0.01);
       state.dataPitchNodeR?.parameters?.get('pitchRatio')?.setTargetAtTime(ratio, now, 0.01);
@@ -6005,7 +6119,8 @@
       let pitchR = null;
       let delayR = null;
 
-      if (pitchWorkletReady) {
+      const needsWorklet = pitchWorkletReady && Math.abs(pitchRatio - 1.0) >= 0.0005;
+      if (needsWorklet) {
         const musicCh = isClickOnLeft() ? 1 : 0;
         const clickCh = isClickOnLeft() ? 0 : 1;
         const musicNode = getDataMusicNode();
@@ -6026,6 +6141,7 @@
         const clickCh = isClickOnLeft() ? 0 : 1;
         splitter.connect(getDataMusicNode(), musicCh);
         splitter.connect(getDataClickNode(), clickCh);
+        state.dataPitchNodeL = null; state.dataPitchNodeR = null; state.dataDelayR = null;
       }
 
       src.onended = () => {
@@ -15314,11 +15430,13 @@
   /* ---------------- FX REVERB strip ---------------- */
   function rebuildReverbImpulse(decay) {
     if (!audioCtx || !scRevConvolverL || !scRevConvolverR) return;
+    if (!scRevConnected) { scRevImpulseDirty = true; return; }
     try {
       // Same damped-noise generator as the initial build, so changing DECAY no longer turns
       // the reverb from a warm tail into raw white noise.
       scRevConvolverL.buffer = scMakeRevImpulse(audioCtx, decay);
       scRevConvolverR.buffer = scMakeRevImpulse(audioCtx, decay);
+      scRevImpulseDirty = false;
     } catch (_) {}
   }
   // One place that paints the whole reverb UI from state, so it also stays correct after the
@@ -15911,12 +16029,19 @@
     } catch (_) { return 0; }
   }
   let rtaFreq = null;
+  let _lastMixerTickTs = 0;
   const mixerViewEl = $('view-mixer');
-  function tick() {
+  function tick(ts) {
     if (document.hidden || !mixerViewEl || !mixerViewEl.classList.contains('active')) {
       requestAnimationFrame(tick);
       return;
     }
+    const nowTs = ts || performance.now();
+    if ((nowTs - _lastMixerTickTs) < 32) {
+      requestAnimationFrame(tick);
+      return;
+    }
+    _lastMixerTickTs = nowTs;
     try {
       BUSES.forEach((id) => {
         let peak = 0;

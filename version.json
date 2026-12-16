@@ -1,9 +1,21 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.1.16",
-  "releaseDate": "2026-12-15",
-  "summary": "STAGE CONSOLE 1.1.16 — แก้แถว MPC PAD แถวล่างทับซ้อนกรอบ BPM/NEXT บนหน้าจอ iPad",
+  "version": "1.1.17",
+  "releaseDate": "2026-12-16",
+  "summary": "STAGE CONSOLE 1.1.17 — แก้เสียงซ่า เสียงแคร้ก และเสียงกวนบน iPad (True Bypass EQ/Reverb/Limiter + WebKit DynamicsCompressor fix)",
   "changelog": [
+    {
+      "version": "1.1.17",
+      "date": "2026-12-16",
+      "title": "iPad Audio Cleanliness Fix — True DSP Bypass & WebKit Stability",
+      "added": [],
+      "fixed": [
+        "ทำ True Bypass สำหรับ Per-bus EQ / HPF / LPF เมื่อปิดอยู่ ลดจำนวน BiquadFilter ที่รันค้างใน Audio Thread บน iPad จาก 154 ตัวเหลือเฉพาะช่องที่เปิดใช้งานจริง",
+        "ตัดการเชื่อมต่อ ConvolverNode ของ Reverb ออกจาก Audio Graph เมื่อ Reverb ปิดอยู่ และบังคับทำงานแบบ Mono แยกฝั่ง ลดภาระ FFT บน iPadOS WebKit",
+        "ทำ True Bypass ให้ Master Limiter เมื่อปิด และแก้การตั้งค่า channelCount ของ DynamicsCompressorNode ให้ปลอดภัยกับ WebKit/iPadOS",
+        "ข้าม AudioWorklet Pitch Shifter เมื่อไม่ได้เปลี่ยนคีย์ (KEY = 0) และเปลี่ยน Silent Keep-Alive WAV เป็น 16-bit Native Sample Rate พร้อมจำกัดเฟรมเรตมิเตอร์มิกเซอร์ที่ 30fps"
+      ]
+    },
     {
       "version": "1.1.16",
       "date": "2026-12-15",
