@@ -1,9 +1,20 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.7 — นำปุ่มและโค้ด AUDIO TEST ชั่วคราวออก เหลือเฉพาะหน้าปรับระดับเสียง Pure-Gain คลีนๆ",
+  "summary": "STAGE CONSOLE 1.2.8 — แก้เสียงซึบในเพอร์คัชชันด้วยการกู้ตัวอย่างสะอาด + normalize ระดับให้เสมอกัน และบังคับโหลดแคชเสียงใหม่",
   "changelog": [
+    {
+      "version": "1.2.8",
+      "date": "2026-12-16",
+      "title": "Restore Clean Percussion Samples (fix hiss) + Normalize Levels",
+      "added": [],
+      "fixed": [
+        "แก้เสียงกวน (ซึบ ๆ ซำ ๆ) ในหางเสียงเพอร์คัชชัน — กู้ตัวอย่างสะอาดจาก perc-soulciety, Mixdown 24-bit, Cowbell.wav และ gearbox กลับมาใช้ทั้งหมด",
+        "คืนไดนามิก velocity 4 ชั้นจริงให้ cowbell และ bongo จาก Cowbell.wav และ gearbox_bongo_1sound_4layer.wav",
+        "normalize เลเยอร์ความดังสุดของทุกเครื่องมือให้ชิด −2.5 dBFS เท่ากัน และอัปเกรด cache เสียง (audio v1 → v2) ให้ทุกเครื่องโหลดตัวอย่างใหม่"
+      ]
+    },
     {
       "version": "1.2.7",
       "date": "2026-12-16",
