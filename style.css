@@ -6979,7 +6979,7 @@ body.sc-mixer-full #rightPane { width: 100%; }
 /* Cut the console toolbar + per-bus PAN/REV quickbar (in the mixer only) so the
    EQ/RTA graph has more height. NOTE: hides AUTO HANDOFF, Master Reset, bus PAN and
    Reverb Send — reverb/mix still available on the FX return strip. */
-.rb-mix-console .s1-toolbar { display: none; }
+.rb-mix-console .s1-toolbar { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; }
 .rb-mix-console .stage-ch-quickbar { display: none; }
 .rb-mix-console .stage-eq-curve-box {
   height: clamp(132px, 23vh, 184px);

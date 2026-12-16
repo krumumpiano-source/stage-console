@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.3 — เพิ่มปุ่ม AUDIO TEST ในหน้ามิกเซอร์เพื่อวัดค่า Sample Rate และคุณภาพ Resampling จริงบน iPad",
+  "summary": "STAGE CONSOLE 1.2.4 — แสดงแถบ Toolbar ด้านบนหน้ามิกเซอร์ (AUDIO TEST / SCENE / RESET)",
   "changelog": [
+    {
+      "version": "1.2.4",
+      "date": "2026-12-16",
+      "title": "Show Mixer Top Toolbar (AUDIO TEST / SCENE / RESET)",
+      "added": [],
+      "fixed": [
+        "ปลด display: none ของ .rb-mix-console .s1-toolbar ใน style.css เพื่อให้ปุ่ม 🧪 AUDIO TEST, 💾 SCENE และ ↺ RESET แสดงด้านบนหน้ามิกเซอร์"
+      ]
+    },
     {
       "version": "1.2.3",
       "date": "2026-12-16",
