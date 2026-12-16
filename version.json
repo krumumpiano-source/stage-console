@@ -1,9 +1,21 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.1 — แก้ Digital Hard-Clipping บน iPadOS CoreAudio (เพิ่ม -3.5 dB PERC Headroom + Transparent Soft-Clip Ceiling -0.82 dBFS)",
+  "summary": "STAGE CONSOLE 1.2.2 — จูน Soft-Ceiling -2.5 dBFS สำหรับเปิด Volume iPad 100% + Belkin และลดโหลด Main Thread บน iPad",
   "changelog": [
+    {
+      "version": "1.2.2",
+      "date": "2026-12-16",
+      "title": "iPad 100% Volume / Belkin Headroom & Main-Thread Cleanup",
+      "added": [],
+      "fixed": [
+        "ปรับ Soft-Clip Safety Ceiling ลงเป็น -2.50 dBFS (Linear 100% ต่ำกว่า -4.5 dBFS) เพื่อให้เปิด Volume ข้างเครื่อง iPad สุด 100% ผ่านตัวต่อ Belkin USB-C ได้โดยไม่ดันแอมป์หูฟังในดองเกิลแตก",
+        "Debounce การเขียน localStorage ตอนลากเฟดเดอร์ (ไม่บล็อก Main Thread ทุกเฟรม 60-120fps)",
+        "ถอด setInterval(syncAllVFaders, 250) ที่รันค้างตลอดเวลา เปลี่ยนเป็นอัปเดตเฉพาะตอนเปิดหน้ามิกเซอร์/Resize",
+        "พักการเช็คอัปเดตอัตโนมัติทุก 5 นาทีไว้ขณะกำลังเล่นสด (ไม่แทรกการทำงานระหว่างเล่น)"
+      ]
+    },
     {
       "version": "1.2.1",
       "date": "2026-12-16",

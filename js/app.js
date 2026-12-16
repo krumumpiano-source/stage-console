@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.1';
+    const APP_VERSION = '1.2.2';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -898,9 +898,9 @@
         if (navigator.onLine) forceCheckAppUpdate(false);
       }, 2000);
 
-      // Periodic silent check every 5 minutes while online and visible
+      // Periodic silent check every 5 minutes while online, visible, and NOT playing live
       setInterval(() => {
-        if (document.visibilityState === 'visible' && navigator.onLine && (Date.now() - lastUpdateCheckTs > 4.5 * 60 * 1000)) {
+        if (document.visibilityState === 'visible' && navigator.onLine && !state.isRunning && !state.isDataPlaying && (Date.now() - lastUpdateCheckTs > 4.5 * 60 * 1000)) {
           forceCheckAppUpdate(false);
         }
       }, 5 * 60 * 1000);
@@ -3109,13 +3109,11 @@
       await saveSettingToDB('console_prefs_v1', snap);
     }
 
-    // Dual-layer persistence: instant synchronous localStorage + debounced IndexedDB write
+    // Debounced dual-layer persistence: avoids synchronous localStorage.setItem on every touchmove
+    // frame (60-120fps) during fader drags on iPadOS; pagehide/beforeunload still flushes synchronously.
     let persistTimer = null;
     let persistWaiters = [];
     function persistConsolePreferences() {
-      if (!window.__importedSettings) {
-        try { localStorage.setItem('soulciety_prefs_v1', JSON.stringify(buildConsolePrefsSnapshot())); } catch (_) {}
-      }
       return new Promise((res) => {
         persistWaiters.push(res);
         clearTimeout(persistTimer);
@@ -3794,9 +3792,9 @@
         limiterCeilingGainR = makeMonoGain();
         limiterCeilingGainL.gain.value = 1;
         limiterCeilingGainR.gain.value = 1;
-        // Transparent C1-smooth soft-clipping safety ceiling (-0.82 dBFS) using WaveShaperNode.
-        // 100% bit-exact linear (y = x) below -3.1 dBFS; smoothly rounds peaks up to +6 dBFS so
-        // iPadOS CoreAudio NEVER flat-top hard-clips into crackling/buzzing distortion.
+        // Transparent C1-smooth soft-clipping safety ceiling (-2.50 dBFS) using WaveShaperNode.
+        // 100% bit-exact linear (y = x) below -4.5 dBFS; smoothly rounds peaks up to +6 dBFS so
+        // iPadOS CoreAudio AND Belkin USB-C 3.5mm headphone amps at 100% iPad volume stay clean.
         const makeSoftCeiling = () => {
           const pre = makeMonoGain();
           pre.gain.value = 0.5; // maps [-2.0..+2.0] (+6 dBFS) into WaveShaper's [-1..+1] domain
@@ -3807,8 +3805,8 @@
           ws.oversample = '2x';
           const N = 4096;
           const curve = new Float32Array(N);
-          const knee = 0.70;    // linear up to -3.1 dBFS
-          const head = 0.21;    // asymptote at 0.91 (-0.82 dBFS)
+          const knee = 0.596;   // linear up to -4.5 dBFS
+          const head = 0.154;   // asymptote at 0.750 (-2.50 dBFS)
           for (let i = 0; i < N; i++) {
             const v = ((i / (N - 1)) * 2 - 1) * 2.0; // real signal [-2.0..+2.0]
             const av = Math.abs(v);
@@ -12016,13 +12014,18 @@
         });
       }
 
-      // Cover both load orders; the interval is a cheap safety net that also re-syncs the
-      // visual whenever the value is changed by non-input code (applyStrip, send-mode,
-      // master reset, etc.) or the fader deck resizes.
+      // Sync fader visuals on load, resize, and only when the mixer view is visible (zero idle
+      // DOM polling on iPadOS while playing live on other tabs).
+      window.__scSyncVFaders = syncAllVFaders;
       document.addEventListener('DOMContentLoaded', syncAllVFaders);
       syncAllVFaders();
       window.addEventListener('resize', syncAllVFaders);
-      window.setInterval(syncAllVFaders, 250);
+      const mixerView = document.getElementById('view-mixer');
+      if (mixerView && typeof MutationObserver !== 'undefined') {
+        new MutationObserver(() => {
+          if (mixerView.classList.contains('active')) syncAllVFaders();
+        }).observe(mixerView, { attributes: true, attributeFilter: ['class'] });
+      }
     })();
 
     // Long-press on Percussion Rhythm Pads -> Full-Screen Percussion Groove Studio (with custom pad name & color)
