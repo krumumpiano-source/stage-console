@@ -1,9 +1,19 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.9",
+  "version": "1.2.10",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.9 — กู้ความยาวเต็มของ guiro (เสียง scrape ถูกตัดสั้น) และแก้ cache เสียง",
+  "summary": "STAGE CONSOLE 1.2.10 — กู้ความยาวเต็มของ guiro ให้ถูกต้อง (guiro-2 กลับมาเต็ม 351ms) และแก้ cache เสียง",
   "changelog": [
+    {
+      "version": "1.2.10",
+      "date": "2026-12-16",
+      "title": "Fix guiro-2 — restore true full-length scrape",
+      "added": [],
+      "fixed": [
+        "guiro-2 ถูกตัดเหลือ ~100ms จริง (จากไฟล์ 1180ms ที่มีแต่หางเงียบ) — กู้กลับเป็น scrape เต็ม 351ms ตามต้นฉบับสะอาด",
+        "guiro-1 คืนเป็น stroke สั้น 92ms ตามต้นฉบับ และ normalize ทั้งคู่ชิด −2.5 dBFS"
+      ]
+    },
     {
       "version": "1.2.9",
       "date": "2026-12-16",

@@ -1,6 +1,6 @@
-const APP_VERSION = '1.2.9';
+const APP_VERSION = '1.2.10';
 const SHELL_CACHE = `stage-console-shell-v${APP_VERSION}`;
-const AUDIO_CACHE = 'stage-console-audio-v3';
+const AUDIO_CACHE = 'stage-console-audio-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',
