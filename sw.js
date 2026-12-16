@@ -1,4 +1,4 @@
-const APP_VERSION = '1.2.6';
+const APP_VERSION = '1.2.7';
 const SHELL_CACHE = `stage-console-shell-v${APP_VERSION}`;
 const AUDIO_CACHE = 'stage-console-audio-v1';
 const SHELL_ASSETS = [

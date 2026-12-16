@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.6 — ล็อกเมโทรนอมให้ออกเฉพาะฝั่งคลิก (ไม่รั่วเข้าฝั่งซ้าย PA)",
+  "summary": "STAGE CONSOLE 1.2.7 — นำปุ่มและโค้ด AUDIO TEST ชั่วคราวออก เหลือเฉพาะหน้าปรับระดับเสียง Pure-Gain คลีนๆ",
   "changelog": [
+    {
+      "version": "1.2.7",
+      "date": "2026-12-16",
+      "title": "Remove Temporary AUDIO TEST Diagnostic UI & Code",
+      "added": [],
+      "fixed": [
+        "นำปุ่ม 🧪 AUDIO TEST และฟังก์ชันทดสอบชั่วคราวออกจากหน้ามิกเซอร์และ js/app.js เรียบร้อย"
+      ]
+    },
     {
       "version": "1.2.6",
       "date": "2026-12-16",
