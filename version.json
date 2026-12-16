@@ -1,9 +1,21 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.1.18",
+  "version": "1.2.0",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.1.18 — แก้เสียงกวนที่หางโน้ต Percussion บน iPad (ถอด DynamicsCompressor บนบัส PERC + ปรับการตัดหางเสียง WebKit)",
+  "summary": "STAGE CONSOLE 1.2.0 — Pure-Gain Audio Engine สำหรับเล่นสดบน iPad (ถอด Live EQ / Reverb / Limiter / RTA DSP ออกทั้งหมด เหลือเฉพาะเฟดเดอร์ปรับระดับเสียง + Mute/Solo + Scene)",
   "changelog": [
+    {
+      "version": "1.2.0",
+      "date": "2026-12-16",
+      "title": "Pure-Gain Audio Engine — Zero Real-Time Mixer DSP on iPad",
+      "added": [
+        "คงหน้าปรับระดับเสียง Pure-Gain (DATA PA/IEM, MPC PAD PA/IEM, PERC, METRO, MAIN OUT) พร้อม Mute/Solo, Scene และ Reset ครบถ้วน"
+      ],
+      "fixed": [
+        "ถอด Live 4-Band EQ, Internal Tone EQ, Per-hit Percussion EQ, Reverb Convolver, Master Limiter, AnalyserNode 10 ตัว และลูปวาดกราฟ RTA ออกทั้งหมด (0 BiquadFilter, 0 Convolver, 0 Compressor, 0 Analyser)",
+        "ปิด random detune ต่อฮิตบน Percussion เพื่อหลีกเลี่ยง Linear-Interpolation Resampling ของ WebKit บน iPadOS — เล่นไฟล์ WAV ตรงสะอาด 1:1"
+      ]
+    },
     {
       "version": "1.1.18",
       "date": "2026-12-16",

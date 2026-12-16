@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.18';
+    const APP_VERSION = '1.2.0';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -152,24 +152,9 @@
       if (key === 'sfxiem') return SC_INTERNAL_TONE_EQ.sfx_click;
       return [];
     }
-    function scApplySfxInternalToneEq() {
-      const ns = scBusEqNodes.sfx;
-      if (!scCtx || !ns) return;
-      const now = scCtx.currentTime;
-      ['L', 'R'].forEach((side) => {
-        const sn = ns[side];
-        if (!sn || !Array.isArray(sn.tone)) return;
-        const specs = scGetInternalToneSpec('sfx', side);
-        sn.tone.forEach((node, i) => {
-          const sp = specs[i];
-          if (!sp) return;
-          node.type = sp.type;
-          node.frequency.setTargetAtTime(sp.freq, now, 0.01);
-          node.Q.setTargetAtTime(sp.Q, now, 0.01);
-          node.gain.setTargetAtTime(sp.gain, now, 0.01);
-        });
-      });
-    }
+    function scApplySfxInternalToneEq() {}
+    // Pure-Gain Bus Stage (v1.2.0): zero BiquadFilter / DynamicsCompressor DSP on iPadOS WebKit.
+    // Each bus connects directly: fader GainNode (g) -> post-fader Mute/Solo GainNode (out) -> sum bus (end).
     function scEqCreateBus(key, gL, gR, endL, endR) {
       if (!scCtx) return;
       if (!scBusEq[key] || !Array.isArray(scBusEq[key].bands)) {
@@ -180,41 +165,17 @@
           bands: JSON.parse(JSON.stringify(EB_DEFAULTS))
         };
       }
-      const mkCut = () => [0, 1, 2, 3].map(() => { const f = scCtx.createBiquadFilter(); f.type = 'peaking'; f.frequency.value = 1000; f.Q.value = 0.707; f.gain.value = 0; return f; });
-      const mkEq = () => EB_DEFAULTS.map((d) => { const f = scCtx.createBiquadFilter(); f.type = d.type; f.frequency.value = d.freq; f.Q.value = d.Q; f.gain.value = 0; return f; });
-      const mkTone = (side) => scGetInternalToneSpec(key, side).map((sp) => {
-        const f = scCtx.createBiquadFilter();
-        f.type = sp.type;
-        f.frequency.value = sp.freq;
-        f.Q.value = sp.Q;
-        f.gain.value = sp.gain;
-        return f;
-      });
-      const mk = (g, end, side) => {
+      const mk = (g, end) => {
         if (!g || !end) return null;
         try { g.disconnect(); } catch (_) {}
-        const tone = mkTone(side);
-        const hpf = mkCut();
-        const eq = mkEq();
-        const lpf = mkCut();
-        // Post-EQ output stage: this is where MUTE/SOLO (and the reverb send / RTA tap) live,
-        // so the channel fader value itself is never modified by mute/solo.
         const out = scCtx.createGain();
         out.channelCount = 1;
         out.channelCountMode = 'explicit';
         out.channelInterpretation = 'speakers';
         out.gain.value = 1;
-        let eqEntry = g;
-        tone.forEach((n) => { eqEntry.connect(n); eqEntry = n; });
-        let busComp = null;
-        let busMakeup = null;
-        let eqExit = out;
-        // NOTE: Do NOT insert a DynamicsCompressorNode on the perc bus — WebKit/iPadOS
-        // DynamicsCompressor produces audible buzzing/pumping artifacts on decaying percussion tails.
-        // Start bypassed (eqEntry -> eqExit); scApplyBusEq() inserts only active EQ/HPF/LPF stages.
-        eqEntry.connect(eqExit);
+        g.connect(out);
         out.connect(end);
-        return { tone, hpf, eq, lpf, comp: busComp, makeup: busMakeup, out, eqEntry, eqExit, _chain: [] };
+        return { tone: [], hpf: [], eq: [], lpf: [], comp: null, makeup: null, out, eqEntry: g, eqExit: out, _chain: [] };
       };
       const prevNs = scBusEqNodes[key];
       if (prevNs) {
@@ -222,79 +183,13 @@
           const sn = prevNs[side];
           if (!sn) return;
           try { sn.out?.disconnect(); } catch (_) {}
-          try { sn.comp?.disconnect(); } catch (_) {}
-          try { sn.makeup?.disconnect(); } catch (_) {}
-          (sn.tone || []).forEach((n) => { try { n.disconnect(); } catch (_) {} });
-          (sn._chain || []).forEach((n) => { try { n.disconnect(); } catch (_) {} });
         });
       }
-      scBusEqNodes[key] = { L: mk(gL, endL, 'L'), R: mk(gR, endR, 'R') };
+      scBusEqNodes[key] = { L: mk(gL, endL), R: mk(gR, endR) };
       scApplyBusMuteSolo(key);
     }
-    function scRewireBusEqSide(sn, activeNodes) {
-      if (!sn || !sn.eqEntry || !sn.eqExit) return;
-      const prev = sn._chain || [];
-      if (prev.length === activeNodes.length && prev.every((n, i) => n === activeNodes[i])) return;
-      try { sn.eqEntry.disconnect(prev.length ? prev[0] : sn.eqExit); } catch (_) {}
-      prev.forEach((n) => { try { n.disconnect(); } catch (_) {} });
-      let cur = sn.eqEntry;
-      activeNodes.forEach((n) => { cur.connect(n); cur = n; });
-      cur.connect(sn.eqExit);
-      sn._chain = activeNodes;
-    }
-    function scApplyBusEq(key) {
-      const s = scBusEq[key]; const ns = scBusEqNodes[key];
-      if (!scCtx || !s || !ns) return;
-      const now = scCtx.currentTime;
-      const bypassed = !s.on;
-      const maxNyqSafe = Math.min(20000, (scCtx.sampleRate || 44100) * 0.45);
-      // 4-band parametric EQ
-      const activeEqIdx = [];
-      EB_DEFAULTS.forEach((d, i) => {
-        const b = s.bands[i] || d;
-        const effOn = !bypassed && b.enabled !== false;
-        if (effOn) activeEqIdx.push(i);
-        const g = effOn ? b.gain : 0;
-        const effType = effOn ? b.type : 'peaking';
-        const freq = Math.max(20, Math.min(maxNyqSafe, Number(b.freq) || d.freq));
-        ['L', 'R'].forEach((side) => {
-          const sn = ns[side]; if (!sn) return;
-          const n = sn.eq[i];
-          if (n.type !== effType) n.type = effType;
-          n.gain.setTargetAtTime(g, now, 0.01);
-          n.frequency.setTargetAtTime(freq, now, 0.01);
-          n.Q.setTargetAtTime(b.Q, now, 0.01);
-        });
-      });
-      // Multi-stage Butterworth HPF (Low-Cut)
-      const hpfSpec = (!bypassed && s.hpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.hpfSlope)] || []) : [];
-      const hpfFreq = Math.max(20, Math.min(500, Number(s.hpfFreq) || 30));
-      // Multi-stage Butterworth LPF (High-Cut)
-      const lpfSpec = (!bypassed && s.lpfEnabled) ? (CUT_SLOPE_STAGES[normalizeCutSlope(s.lpfSlope)] || []) : [];
-      const lpfFreq = Math.max(1000, Math.min(maxNyqSafe, Number(s.lpfFreq) || 18000));
-      ['L', 'R'].forEach((side) => {
-        const sn = ns[side]; if (!sn) return;
-        const activeNodes = [];
-        hpfSpec.forEach((spec, i) => {
-          const node = sn.hpf[i]; if (!node) return;
-          if (node.type !== 'highpass') node.type = 'highpass';
-          node.frequency.setTargetAtTime(Math.max(18, Math.min(maxNyqSafe, hpfFreq * spec.mult)), now, 0.015);
-          node.Q.setTargetAtTime(spec.q, now, 0.015);
-          activeNodes.push(node);
-        });
-        activeEqIdx.forEach((i) => { if (sn.eq[i]) activeNodes.push(sn.eq[i]); });
-        lpfSpec.forEach((spec, i) => {
-          const node = sn.lpf[i]; if (!node) return;
-          if (node.type !== 'lowpass') node.type = 'lowpass';
-          const invMult = spec.mult ? (1 / spec.mult) : 1.0;
-          node.frequency.setTargetAtTime(Math.max(800, Math.min(maxNyqSafe, lpfFreq * invMult)), now, 0.015);
-          node.Q.setTargetAtTime(spec.q, now, 0.015);
-          activeNodes.push(node);
-        });
-        scRewireBusEqSide(sn, activeNodes);
-      });
-    }
-    function scApplyAllBusEq() { Object.keys(scBusEq).forEach((k) => scApplyBusEq(k)); }
+    function scApplyBusEq() {}
+    function scApplyAllBusEq() {}
     function serializeScBusEq() {
       const o = {};
       Object.keys(scBusEq).forEach((k) => {
@@ -351,129 +246,20 @@
     // L and R are kept strictly separate: one mono convolver + wet return per side, so the
     // click reverb can never leak into the audience PA and the music tail never bleeds into
     // the drummer's click channel.
+    // Reverb DSP removed in v1.2.0 (Pure-Gain engine — zero ConvolverNode on iPadOS WebKit)
     let scRevSendL = null, scRevSendR = null;
     let scRevConvolverL = null, scRevConvolverR = null;
     let scRevWetL = null, scRevWetR = null;
-    let scRevConnected = false;
-    let scRevDisconnectTimer = null;
-    let scRevImpulseDirty = false;
     const scRevTaps = [];
     function scEnsureRevState() {
       if (!state.busRev) state.busRev = { data: 0, metro: 0, perc: 0, sfx: 0 };
-      if (state.revAmount == null) state.revAmount = 0.5;
-      if (state.revOn == null) state.revOn = false;
-      if (state.revMuted == null) state.revMuted = false;
-      if (!Number.isFinite(state.revDecay)) state.revDecay = 1.6;
+      state.revOn = false;
+      state.revMuted = false;
     }
-    // Damped-noise impulse shared by the initial build and rebuildReverbImpulse(), so the
-    // reverb keeps the same tone when DECAY changes (the old rebuild used raw white noise).
-    function scMakeRevImpulse(ctx, decaySec) {
-      const rate = ctx.sampleRate;
-      const sec = Math.max(0.3, Math.min(4.5, Number(decaySec) || 1.6));
-      const n = Math.max(1, Math.floor(rate * sec));
-      const buf = ctx.createBuffer(1, n, rate);
-      const d = buf.getChannelData(0);
-      let lp = 0;
-      for (let i = 0; i < n; i++) {
-        const t = i / n;
-        const env = Math.pow(1 - t, 2.0);
-        // Time-varying one-pole lowpass: bright early, duller toward the tail (natural reverb).
-        const coef = 0.35 + (1 - t) * 0.45;
-        lp += coef * ((Math.random() * 2 - 1) * env - lp);
-        d[i] = Math.abs(lp) < 1e-12 ? 0 : lp;
-      }
-      return buf;
-    }
-    function scBuildReverbGraph() {
-      if (!scCtx) return;
-      scEnsureRevState();
-      const setMono = (n) => {
-        n.channelCount = 1;
-        n.channelCountMode = 'explicit';
-        n.channelInterpretation = 'speakers';
-        return n;
-      };
-      scRevSendL = setMono(scCtx.createGain()); scRevSendL.gain.value = 0.6;
-      scRevSendR = setMono(scCtx.createGain()); scRevSendR.gain.value = 0.6;
-      scRevConvolverL = setMono(scCtx.createConvolver()); scRevConvolverL.buffer = scMakeRevImpulse(scCtx, state.revDecay);
-      scRevConvolverR = setMono(scCtx.createConvolver()); scRevConvolverR.buffer = scMakeRevImpulse(scCtx, state.revDecay);
-      scRevConvolverL.normalize = true; scRevConvolverR.normalize = true;
-      scRevWetL = setMono(scCtx.createGain()); scRevWetL.gain.value = 0;
-      scRevWetR = setMono(scCtx.createGain()); scRevWetR.gain.value = 0;
-      // Leave convolvers disconnected until Reverb is actually turned ON (avoids continuous
-      // dual-FFT convolution load on iPadOS WebKit's real-time audio thread when Reverb is OFF).
-      scRevConnected = false;
-      scRevImpulseDirty = false;
-      if (scRevDisconnectTimer) { clearTimeout(scRevDisconnectTimer); scRevDisconnectTimer = null; }
-      scEqCreateBus('reverb', scRevWetL, scRevWetR, limiterL, limiterR);
-    }
-    // (Re)build the per-bus send taps. They tap the POST-EQ / post-fader output, so the
-    // reverb always reflects the EQ + fader of the channel. Re-run whenever buses are rebuilt
-    // (DATA bus is rebuilt when the click channel L/R changes).
-    function scRewireRevSends() {
-      scRevTaps.forEach((t) => { try { t.src.disconnect(t.node); } catch (_) {} });
-      scRevTaps.length = 0;
-      if (!scCtx || !scRevSendL || !scRevSendR) return;
-      Object.keys(scBusEqNodes).forEach((key) => {
-        if (key === 'dataclick' || key === 'sfxiem' || key === 'metro' || key === 'reverb' || key === 'master') return;
-        ['L', 'R'].forEach((side) => {
-          const ns = scBusEqNodes[key];
-          const src = ns && ns[side] && ns[side].out;
-          if (!src) return;
-          const node = scCtx.createGain();
-          node.channelCount = 1;
-          node.channelCountMode = 'explicit';
-          node.channelInterpretation = 'speakers';
-          node.gain.value = (state.busRev && state.busRev[key]) || 0;
-          src.connect(node);
-          node.connect(side === 'L' ? scRevSendL : scRevSendR);
-          scRevTaps.push({ src, node, key, side });
-        });
-      });
-    }
-    function scSetRevWet() {
-      if (!scRevWetL || !scRevWetR || !scRevSendL || !scRevSendR || !scRevConvolverL || !scRevConvolverR || !scCtx) return;
-      const amount = (state.revOn && !state.revMuted) ? (state.revAmount || 0) : 0;
-      const active = amount > 0.0001;
-      if (active) {
-        if (scRevDisconnectTimer) { clearTimeout(scRevDisconnectTimer); scRevDisconnectTimer = null; }
-        if (scRevImpulseDirty) {
-          scRevImpulseDirty = false;
-          try {
-            scRevConvolverL.buffer = scMakeRevImpulse(scCtx, state.revDecay);
-            scRevConvolverR.buffer = scMakeRevImpulse(scCtx, state.revDecay);
-          } catch (_) {}
-        }
-        if (!scRevConnected) {
-          scRevSendL.connect(scRevConvolverL); scRevConvolverL.connect(scRevWetL);
-          scRevSendR.connect(scRevConvolverR); scRevConvolverR.connect(scRevWetR);
-          scRevConnected = true;
-        }
-        scRevWetL.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
-        scRevWetR.gain.setTargetAtTime(amount, scCtx.currentTime, 0.02);
-      } else {
-        scRevWetL.gain.setTargetAtTime(0, scCtx.currentTime, 0.02);
-        scRevWetR.gain.setTargetAtTime(0, scCtx.currentTime, 0.02);
-        if (scRevConnected && !scRevDisconnectTimer) {
-          scRevDisconnectTimer = setTimeout(() => {
-            scRevDisconnectTimer = null;
-            const stillOff = !((state.revOn && !state.revMuted) && (state.revAmount || 0) > 0.0001);
-            if (!stillOff || !scRevConnected) return;
-            try { scRevSendL.disconnect(scRevConvolverL); } catch (_) {}
-            try { scRevConvolverL.disconnect(scRevWetL); } catch (_) {}
-            try { scRevSendR.disconnect(scRevConvolverR); } catch (_) {}
-            try { scRevConvolverR.disconnect(scRevWetR); } catch (_) {}
-            scRevConnected = false;
-          }, 120);
-        }
-      }
-    }
-    function scApplyRevAll() {
-      scEnsureRevState();
-      if (!scCtx) return;
-      scRevTaps.forEach((t) => { if (t.node) t.node.gain.setTargetAtTime(state.busRev[t.key] || 0, scCtx.currentTime, 0.01); });
-      scSetRevWet();
-    }
+    function scBuildReverbGraph() { scEnsureRevState(); }
+    function scRewireRevSends() {}
+    function scSetRevWet() {}
+    function scApplyRevAll() {}
     function askText(title, def = '') {
       if (isPromptOpen) return Promise.resolve(null);
       isPromptOpen = true;
@@ -3997,59 +3783,29 @@
         masterOutGainR = makeMonoGain();
         masterOutGainL.gain.setValueAtTime(initMasterGain, audioCtx.currentTime);
         masterOutGainR.gain.setValueAtTime(initMasterGain, audioCtx.currentTime);
-        const makeMasterLimiterComp = () => {
-          const comp = audioCtx.createDynamicsCompressor();
-          // Keep native stereo-safe clamped-max on DynamicsCompressorNode to avoid WebKit/iPadOS
-          // mono-compressor crackling; limiterCeilingGainL/R downmixes [x,x] -> x at unity gain.
-          comp.channelCount = 2;
-          comp.channelCountMode = 'clamped-max';
-          comp.channelInterpretation = 'speakers';
-          comp.threshold.value = 0;
-          comp.knee.value = 0;
-          comp.ratio.value = 20;
-          comp.attack.value = 0.002;
-          comp.release.value = 0.08;
-          return comp;
-        };
         masterPostEqL = makeMonoBus();
         masterPostEqR = makeMonoBus();
-        masterLimiterWired = null;
-        limiterCompL = makeMasterLimiterComp();
-        limiterCompR = makeMasterLimiterComp();
+        limiterCompL = null;
+        limiterCompR = null;
         limiterCeilingGainL = makeMonoGain();
         limiterCeilingGainR = makeMonoGain();
         limiterCeilingGainL.gain.value = 1;
         limiterCeilingGainR.gain.value = 1;
         mergerNode = audioCtx.createChannelMerger(2);
-        // True Dual-Mono Master Limiters: L and R compress independently before stereo merge
-        // (applyLimiterSettings() bypasses limiterCompL/R completely when Limiter is OFF)
+        // Pure-Gain Dual-Mono Master Chain (zero Compressor, zero AnalyserNode overhead on iPadOS)
         limiterL.connect(masterOutGainL);
         masterOutGainL.connect(masterPostEqL);
+        masterPostEqL.connect(limiterCeilingGainL);
         limiterCeilingGainL.connect(mergerNode, 0, 0);
         limiterR.connect(masterOutGainR);
         masterOutGainR.connect(masterPostEqR);
+        masterPostEqR.connect(limiterCeilingGainR);
         limiterCeilingGainR.connect(mergerNode, 0, 1);
         mergerNode.connect(masterSafetyGain);
-        applyLimiterSettings();
-        masterAnalyser = audioCtx.createAnalyser();
-        masterAnalyser.fftSize = 1024;
-        masterAnalyser.smoothingTimeConstant = 0.7;
-        mergerNode.connect(masterAnalyser);
-        // Separate per-side analysers for the MAIN OUT VU meters (post-fader, post-limiter).
-        masterAnalyserL = audioCtx.createAnalyser();
-        masterAnalyserL.fftSize = 1024;
-        masterAnalyserL.smoothingTimeConstant = 0.7;
-        limiterCeilingGainL.connect(masterAnalyserL);
-        masterAnalyserR = audioCtx.createAnalyser();
-        masterAnalyserR.fftSize = 1024;
-        masterAnalyserR.smoothingTimeConstant = 0.7;
-        limiterCeilingGainR.connect(masterAnalyserR);
-        rtaAnalyserNode = audioCtx.createAnalyser();
-        rtaAnalyserNode.fftSize = 4096;
-        rtaAnalyserNode.smoothingTimeConstant = 0.72;
-        rtaAnalyserNode.minDecibels = -90;
-        rtaAnalyserNode.maxDecibels = -4;
-        mergerNode.connect(rtaAnalyserNode);
+        masterAnalyser = null;
+        masterAnalyserL = null;
+        masterAnalyserR = null;
+        rtaAnalyserNode = null;
         clickGainL = makeMonoGain();
         clickGainR = makeMonoGain();
         clickGainL.connect(limiterL);
@@ -4070,7 +3826,7 @@
         sfxGainNodeR = makeMonoGain();
         sfxGainNodeL.connect(limiterL);
         sfxGainNodeR.connect(limiterR);
-        // Per-bus 4-band EQ (StageRhythm-style) inserted into the real audio graph
+        // Pure-Gain per-bus mute/solo stages (zero BiquadFilter / Convolver / Analyser)
         scCtx = audioCtx;
         scEqCreateBus('metro', clickGainL,    clickGainR,    limiterL, limiterR);
         scEqCreateBus('perc',  percGainNodeL, percGainNodeR, limiterL, limiterR);
@@ -4081,34 +3837,11 @@
           scEqCreateBus('sfx',    sfxGainNodeL,  null,         limiterL, limiterR);
           scEqCreateBus('sfxiem', null,          sfxGainNodeR, limiterL, limiterR);
         }
-        // FX: side-isolated per-bus REVERB sends (L stays on L, R stays on R — no click/FOH bleed)
-        scEnsureRevState();
-        scBuildReverbGraph();
-        // Live level meter taps (post-fader, pre-limiter) — analysers act as pass-through sinks
-        meterAnalysers = {};
-        const mkAna = () => {
-          const a = audioCtx.createAnalyser();
-          a.fftSize = 512;
-          return a;
-        };
-        meterAnalysers.dataL = mkAna();
-        meterAnalysers.dataR = mkAna();
-        meterAnalysers.metroL = mkAna(); clickGainL.connect(meterAnalysers.metroL);
-        meterAnalysers.metroR = mkAna(); clickGainR.connect(meterAnalysers.metroR);
-        meterAnalysers.percL = mkAna(); percGainNodeL.connect(meterAnalysers.percL);
-        meterAnalysers.percR = mkAna(); percGainNodeR.connect(meterAnalysers.percR);
-        meterAnalysers.sfxL = mkAna(); sfxGainNodeL.connect(meterAnalysers.sfxL);
-        meterAnalysers.sfxR = mkAna(); sfxGainNodeR.connect(meterAnalysers.sfxR);
+        meterAnalysers = null;
         rewireDataBusAudioGraph();
-        scApplyAllBusEq();
-        // Only load the saved curve if it has not been hydrated yet; re-restoring here would
-        // overwrite edits the user made in the mixer before pressing play for the first time.
-        if (!scEqHydrated) { try { restoreScBusEq(state.scMixerEq); } catch (_) {} }
         scHydrateBusEqRuntime();
-        scRewireRevSends();
         scApplyAllBusMuteSolo();
         try { if (typeof window.__scSyncConsole === 'function') window.__scSyncConsole(); } catch (_) {}
-        scApplyRevAll();
         noiseBuffer = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
         const data = noiseBuffer.getChannelData(0);
         for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -4169,39 +3902,8 @@
       }
     }
 
-    // Transparent Master Safety Limiter (DynamicsCompressor as brickwall + output ceiling trim).
-    // OFF = true graph bypass (masterPostEq -> limiterCeilingGain) so WebKit does zero compressor DSP.
-    function applyLimiterSettings() {
-      if (!audioCtx || !masterPostEqL || !masterPostEqR || !limiterCompL || !limiterCompR || !limiterCeilingGainL || !limiterCeilingGainR) return;
-      const on = state.limiterOn === true;
-      const thresh = Number.isFinite(state.limiterThresh) ? Math.max(-30, Math.min(0, state.limiterThresh)) : -1;
-      const ceil = Number.isFinite(state.limiterCeiling) ? Math.max(-12, Math.min(0, state.limiterCeiling)) : -0.5;
-      const effThresh = on ? thresh : 0;
-      const effCeilGain = on ? Math.pow(10, ceil / 20) : 1;
-      const now = audioCtx.currentTime;
-      if (masterLimiterWired !== on) {
-        try { masterPostEqL.disconnect(); } catch (_) {}
-        try { masterPostEqR.disconnect(); } catch (_) {}
-        try { limiterCompL.disconnect(); } catch (_) {}
-        try { limiterCompR.disconnect(); } catch (_) {}
-        if (on) {
-          masterPostEqL.connect(limiterCompL);
-          limiterCompL.connect(limiterCeilingGainL);
-          masterPostEqR.connect(limiterCompR);
-          limiterCompR.connect(limiterCeilingGainR);
-        } else {
-          masterPostEqL.connect(limiterCeilingGainL);
-          masterPostEqR.connect(limiterCeilingGainR);
-        }
-        masterLimiterWired = on;
-      }
-      if (on) {
-        limiterCompL.threshold.setTargetAtTime(effThresh, now, 0.005);
-        limiterCompR.threshold.setTargetAtTime(effThresh, now, 0.005);
-      }
-      limiterCeilingGainL.gain.setTargetAtTime(effCeilGain, now, 0.01);
-      limiterCeilingGainR.gain.setTargetAtTime(effCeilGain, now, 0.01);
-    }
+    // Limiter removed in v1.2.0 (Pure-Gain master chain — zero DynamicsCompressorNode)
+    function applyLimiterSettings() {}
 
 
     function isClickOnLeft() { return state.clickChannel === 'L'; }
@@ -5180,42 +4882,9 @@
 
       const hitGain = audioCtx.createGain();
       hitGain.gain.value = trim * instVol * handGain;
-      let voiceTarget = hitGain;
-      let tone = null;
-      if (singleLayer) {
-        tone = audioCtx.createBiquadFilter();
-        tone.type = 'lowpass';
-        tone.frequency.value = Math.min(cutoff, (audioCtx.sampleRate || 44100) * 0.45);
-        tone.Q.value = 0.5;
-        tone.connect(hitGain);
-        voiceTarget = tone;
-      }
-      // Per-instrument corrective tone EQ (fixes muffled/boomy samples detected by 38-instrument RTA audit)
-      const PERC_INST_CORRECTIVE_EQ = {
-        conga_lo:   [{ t: 'peaking',  f: 185, q: 1.4,   g: -3.0 }, { t: 'highshelf', f: 550, q: 0.707, g: 6.5 }],
-        conga_lo_m: [{ t: 'highpass', f: 120, q: 0.707, g:  0.0 }, { t: 'highshelf', f: 650, q: 0.707, g: 6.0 }],
-        bongo_lo:   [{ t: 'peaking',  f: 270, q: 1.4,   g: -2.5 }, { t: 'highshelf', f: 650, q: 0.707, g: 4.5 }],
-        glong2_L:   [{ t: 'peaking',  f: 98,  q: 1.4,   g: -3.0 }, { t: 'highshelf', f: 450, q: 0.707, g: 6.0 }],
-        pomang_4:   [{ t: 'peaking',  f: 210, q: 1.3,   g: -2.0 }, { t: 'highshelf', f: 600, q: 0.707, g: 4.5 }],
-        pomang_m:   [{ t: 'peaking',  f: 210, q: 1.3,   g: -2.0 }, { t: 'highshelf', f: 600, q: 0.707, g: 4.5 }]
-      };
-      let instEqNodes = null;
-      const eqSpecs = PERC_INST_CORRECTIVE_EQ[inst.id];
-      if (eqSpecs) {
-        instEqNodes = eqSpecs.map((sp) => {
-          const flt = audioCtx.createBiquadFilter();
-          flt.type = sp.t;
-          flt.frequency.value = sp.f;
-          flt.Q.value = sp.q;
-          if (sp.g) flt.gain.value = sp.g;
-          return flt;
-        });
-        for (let idx = 0; idx < instEqNodes.length - 1; idx++) {
-          instEqNodes[idx].connect(instEqNodes[idx + 1]);
-        }
-        instEqNodes[instEqNodes.length - 1].connect(voiceTarget);
-        voiceTarget = instEqNodes[0];
-      }
+      // Pure-Gain percussion voice (v1.2.0): zero per-hit BiquadFilterNode, zero random detune
+      // resampling on WebKit — plays decoded WAV samples bit-for-bit cleanly through hitGain.
+      const voiceTarget = hitGain;
       hitGain.connect(outL);
       hitGain.connect(outR);
 
@@ -5226,8 +4895,7 @@
       plan.forEach(([lvl, w]) => {
         const src = audioCtx.createBufferSource();
         src.buffer = inst.buffers[lvl];
-        const humanCents = (Math.random() - 0.5) * (inst.id.startsWith('conga') || inst.id.startsWith('bongo') ? 20 : 8);
-        src.detune.value = tuneCents + handCents + humanCents - (vn < 0.4 ? 6 : 0);
+        if (tuneCents) src.detune.value = tuneCents;
         const layerGain = audioCtx.createGain();
         layerGain.gain.value = w;
         src.connect(layerGain);
@@ -5238,14 +4906,7 @@
           try { src.disconnect(); layerGain.disconnect(); } catch (_) {}
           if (--remaining === 0) {
             voiceSet.delete(voice);
-            // Defer filter/gain disconnect slightly so BiquadFilter impulse tail decays cleanly without clicking on WebKit
-            setTimeout(() => {
-              try {
-                if (instEqNodes) instEqNodes.forEach((n) => n.disconnect());
-                if (tone) tone.disconnect();
-                hitGain.disconnect();
-              } catch (_) {}
-            }, 60);
+            try { hitGain.disconnect(); } catch (_) {}
           }
         };
         src.start(time);
@@ -14771,7 +14432,7 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const canvas = $('scEqCanvas');
-  if (!canvas) return;
+  if (!$('scConsoleBank')) return;
 
   const BUSES = ['data', 'dataclick', 'sfx', 'sfxiem', 'perc', 'metro'];
   const EQ_TARGETS = ['data', 'dataclick', 'sfx', 'sfxiem', 'perc', 'metro', 'reverb', 'master'];
@@ -15690,6 +15351,7 @@
   // radius in drawEqCurve() must be scaled by the same factor or it shrinks on iPad/Retina.
   let eqCanvasDpr = 1;
   function fitEqCanvas() {
+    if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const pr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
@@ -15704,6 +15366,7 @@
   fitEqCanvas();
   window.addEventListener('resize', fitEqCanvas);
   function drawEqCurve() {
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const w = canvas.width, h = canvas.height;
     const k = eqCanvasDpr || 1;
@@ -15926,7 +15589,8 @@
     });
   });
 
-  // Interactive EQ canvas: tap/drag points (EQ bands, HPF, LPF) — wheel = Q, dblclick = reset
+  // Interactive EQ canvas (only bound if canvas exists)
+  if (canvas) {
   canvas.addEventListener('pointerdown', (ev) => {
     const { x, y } = eqCanvasCoords(ev);
     const hit = eqHitTestBand(x, y);
@@ -16003,6 +15667,7 @@
     scEqSyncSinglePanel();
     eqCommit();
   });
+  }
 
   /* ---------------- RTA live capture + meters (dedicated RAF loop) ---------------- */
   const ANALYSER_SCRATCH = new Float32Array(4096);
@@ -16412,5 +16077,5 @@
     } catch (_) {}
   })();
 
-  requestAnimationFrame(tick);
+  if (canvas) requestAnimationFrame(tick);
 })();

@@ -998,252 +998,37 @@ OFF</button>
 
           
 <div class="s1-console-bay rb-mix-console" data-mode-theme="mixer">
-  <!-- COMPACT CONSOLE TOOLBAR -->
+  <!-- COMPACT CONSOLE TOOLBAR (Pure-Gain Levels Only) -->
   <div class="s1-toolbar">
     <div class="s1-toolbar-left">
       <div class="mixer-group">
-        <span id="scActiveTargetPill" class="sc-mixer-target" aria-live="polite">EDITING <b id="scActiveTargetName">PERC</b></span>
+        <span class="sc-mixer-target">LEVELS · <b>PURE GAIN</b></span>
       </div>
+    </div>
+    <div class="s1-toolbar-right" style="display:flex;gap:6px;align-items:center;">
+      <button type="button" id="btnScScenes" class="btn-sm btn-on" title="บันทึก/โหลดซีนระดับเสียงตามสถานที่">💾 SCENE</button>
+      <button type="button" id="btnScMasterReset" class="btn-sm" title="รีเซ็ต Fader ทุกช่องกลับ 0.0 dB">↺ RESET</button>
     </div>
   </div>
 
-  <!-- LIVE 4-BAND PARAMETRIC EQ + FREQUENCY CURVE -->
-  <div class="s1-top-dual-rack" id="scTopDualRack">
-    <section class="s1-dual-panel stage-eq-panel" id="scEqPanel" aria-label="Live 4-Band Parametric EQ">
-      <div class="s1-dual-head">
-        <div class="s1-dual-title-wrap">
-          <span class="analog-mod-title">LIVE 4-BAND EQ</span>
-        </div>
-        <div id="scEqActiveChannelFull" class="sc-eq-center-title" data-zone="perc" aria-live="polite">
-          <span class="sc-eq-center-dot"></span>
-          <span id="scEqActiveChannelFullText">APP LIVE · PERCUSSION (PA)</span>
-        </div>
-        <div class="s1-dual-actions stage-eq-head-actions">
-          <button type="button" id="btnScScenes" class="btn-sm btn-on" title="บันทึก/โหลดซีนมิกเซอร์ตามสถานที่หรือพรีเซ็ต (เก็บครบทุกเฟดเดอร์, EQ, Reverb, Master)">💾 SCENE</button>
-          <button type="button" id="btnScRta" class="btn-sm btn-eq-on" aria-pressed="true" title="เปิด/ปิด Real-Time Spectrum Analyzer (RTA) หลังกราฟ EQ">RTA: ON</button>
-          <button type="button" id="scRtaSourceBtn" class="btn-sm" title="เปลี่ยนแหล่ง RTA: ดู MAIN OUT หรือช่องที่กำลังแก้ (BUS)">RTA: MAIN</button>
-          <div class="stage-cut-group" title="High-Pass Filter (Low-Cut) ตัดย่านทุ่มบวม">
-            <button type="button" id="btnStageHpf" class="btn-sm">HPF: OFF</button>
-            <label class="stage-hpf-ctrl">
-              <input type="range" id="rngStageHpfFreq" min="20" max="500" step="5" value="30" />
-              <b id="valStageHpfFreq">30 Hz</b>
-            </label>
-            <select id="selStageHpfSlope" class="stage-slope-sel" aria-label="HPF Slope" title="ความชัน Low-Cut (dB/oct)">
-              <option value="12">12dB</option>
-              <option value="18">18dB</option>
-              <option value="24">24dB</option>
-              <option value="36">36dB</option>
-              <option value="48">48dB</option>
-            </select>
-          </div>
-          <div class="stage-cut-group" title="Low-Pass Filter (High-Cut) ตัดย่านแหลมจัด">
-            <button type="button" id="btnStageLpf" class="btn-sm">LPF: OFF</button>
-            <label class="stage-hpf-ctrl">
-              <input type="range" id="rngStageLpfFreq" min="2000" max="20000" step="100" value="18000" />
-              <b id="valStageLpfFreq">18 kHz</b>
-            </label>
-            <select id="selStageLpfSlope" class="stage-slope-sel" aria-label="LPF Slope" title="ความชัน High-Cut (dB/oct)">
-              <option value="12">12dB</option>
-              <option value="18">18dB</option>
-              <option value="24">24dB</option>
-              <option value="36">36dB</option>
-              <option value="48">48dB</option>
-            </select>
-          </div>
-          <button type="button" id="scEqFlatBtn" class="btn-sm" title="รีเซ็ต EQ ช่องที่กำลังแก้กลับ 0 dB (Flat)">Flat</button>
-          <button type="button" id="scEqOnBtn" class="btn-sm" aria-pressed="false">EQ: OFF</button>
-        </div>
-      </div>
-      <div class="stage-eq-workspace">
-        <div class="stage-eq-left">
-          <div class="stage-eq-curve-box">
-            <canvas id="scEqCanvas" width="440" height="124" aria-label="EQ Frequency Response Curve"></canvas>
-          </div>
-          <div class="stage-ch-quickbar" id="scChQuickbar">
-            <label class="stage-qk-ctrl" title="Balance ซ้าย/ขวาของ bus"><span>PAN <b id="scBusPanVal">C</b></span><input type="range" id="scBusPan" min="-1" max="1" step="0.05" value="0" data-center="true" /></label>
-            <label class="stage-qk-ctrl" title="Send Reverb ของ bus นี้"><span>REV <b id="scBusRevVal">0%</b></span><input type="range" id="scBusRev" min="0" max="1" step="0.01" value="0" /></label>
-            <button type="button" id="scBusRevClear" class="btn-sm" title="ลบ Send Reverb ของ bus นี้">REV 0</button>
-          </div>
-        </div>
-        <div class="stage-eq-bands" id="scEqBands">
-          <div class="stage-band-card" data-band="0">
-            <div class="stage-band-head">
-              <button type="button" class="sb-pwr-btn is-on" id="scEqBandPwr0" title="เปิด/ปิดจุด LOW"><span class="sb-dot sb-low"></span><strong>LOW</strong></button>
-              <select id="scEqType0" class="sb-type-sel" aria-label="Low filter type" title="ประเภทฟิลเตอร์ LOW">
-                <option value="lowshelf">Shelf</option>
-                <option value="peaking">Bell</option>
-                <option value="highshelf">Hi-Shelf</option>
-                <option value="highpass">Lo-Cut</option>
-                <option value="lowpass">Hi-Cut</option>
-                <option value="notch">Notch</option>
-              </select>
-              <b id="scEqGainVal0">0.0 dB</b>
-              <button type="button" class="sb-reset-btn" id="scEqBandReset0" title="รีเซ็ตจุด LOW">r</button>
-            </div>
-            <input type="range" id="scEqGain0" min="-15" max="15" step="0.5" value="0" data-center="true" aria-label="Low gain" />
-            <div class="sb-fq-grid">
-              <div class="sb-fq-col">
-                <label class="sb-sub"><span>FREQ</span><b id="scEqFreqVal0">80 Hz</b></label>
-                <input type="range" id="scEqFreq0" min="0" max="1000" step="1" value="201" aria-label="Low frequency" />
-              </div>
-              <div class="sb-fq-col sb-q-col">
-                <label class="sb-sub"><span>Q</span><b id="scEqQVal0">0.7</b></label>
-                <input type="range" id="scEqQ0" min="0.3" max="10" step="0.1" value="0.7" aria-label="Low Q" />
-              </div>
-            </div>
-          </div>
-          <div class="stage-band-card" data-band="1">
-            <div class="stage-band-head">
-              <button type="button" class="sb-pwr-btn is-on" id="scEqBandPwr1" title="เปิด/ปิดจุด LO-MID"><span class="sb-dot sb-lomid"></span><strong>LO-MID</strong></button>
-              <select id="scEqType1" class="sb-type-sel" aria-label="Low-mid filter type" title="ประเภทฟิลเตอร์ LO-MID">
-                <option value="peaking">Bell</option>
-                <option value="notch">Notch</option>
-                <option value="lowshelf">Lo-Shf</option>
-                <option value="highshelf">Hi-Shf</option>
-                <option value="highpass">Lo-Cut</option>
-                <option value="lowpass">Hi-Cut</option>
-              </select>
-              <b id="scEqGainVal1">0.0 dB</b>
-              <button type="button" class="sb-reset-btn" id="scEqBandReset1" title="รีเซ็ตจุด LO-MID">r</button>
-            </div>
-            <input type="range" id="scEqGain1" min="-15" max="15" step="0.5" value="0" data-center="true" aria-label="Low-mid gain" />
-            <div class="sb-fq-grid">
-              <div class="sb-fq-col">
-                <label class="sb-sub"><span>FREQ</span><b id="scEqFreqVal1">350 Hz</b></label>
-                <input type="range" id="scEqFreq1" min="0" max="1000" step="1" value="414" aria-label="Low-mid frequency" />
-              </div>
-              <div class="sb-fq-col sb-q-col">
-                <label class="sb-sub"><span>Q</span><b id="scEqQVal1">1.4</b></label>
-                <input type="range" id="scEqQ1" min="0.3" max="10" step="0.1" value="1.4" aria-label="Low-mid Q" />
-              </div>
-            </div>
-          </div>
-          <div class="stage-band-card" data-band="2">
-            <div class="stage-band-head">
-              <button type="button" class="sb-pwr-btn is-on" id="scEqBandPwr2" title="เปิด/ปิดจุด HI-MID"><span class="sb-dot sb-himid"></span><strong>HI-MID</strong></button>
-              <select id="scEqType2" class="sb-type-sel" aria-label="High-mid filter type" title="ประเภทฟิลเตอร์ HI-MID">
-                <option value="peaking">Bell</option>
-                <option value="notch">Notch</option>
-                <option value="lowshelf">Lo-Shf</option>
-                <option value="highshelf">Hi-Shf</option>
-                <option value="highpass">Lo-Cut</option>
-                <option value="lowpass">Hi-Cut</option>
-              </select>
-              <b id="scEqGainVal2">0.0 dB</b>
-              <button type="button" class="sb-reset-btn" id="scEqBandReset2" title="รีเซ็ตจุด HI-MID">r</button>
-            </div>
-            <input type="range" id="scEqGain2" min="-15" max="15" step="0.5" value="0" data-center="true" aria-label="High-mid gain" />
-            <div class="sb-fq-grid">
-              <div class="sb-fq-col">
-                <label class="sb-sub"><span>FREQ</span><b id="scEqFreqVal2">2.5 kHz</b></label>
-                <input type="range" id="scEqFreq2" min="0" max="1000" step="1" value="699" aria-label="High-mid frequency" />
-              </div>
-              <div class="sb-fq-col sb-q-col">
-                <label class="sb-sub"><span>Q</span><b id="scEqQVal2">1.4</b></label>
-                <input type="range" id="scEqQ2" min="0.3" max="10" step="0.1" value="1.4" aria-label="High-mid Q" />
-              </div>
-            </div>
-          </div>
-          <div class="stage-band-card" data-band="3">
-            <div class="stage-band-head">
-              <button type="button" class="sb-pwr-btn is-on" id="scEqBandPwr3" title="เปิด/ปิดจุด HIGH"><span class="sb-dot sb-high"></span><strong>HIGH</strong></button>
-              <select id="scEqType3" class="sb-type-sel" aria-label="High filter type" title="ประเภทฟิลเตอร์ HIGH">
-                <option value="highshelf">Shelf</option>
-                <option value="peaking">Bell</option>
-                <option value="lowshelf">Lo-Shelf</option>
-                <option value="highpass">Lo-Cut</option>
-                <option value="lowpass">Hi-Cut</option>
-                <option value="notch">Notch</option>
-              </select>
-              <b id="scEqGainVal3">0.0 dB</b>
-              <button type="button" class="sb-reset-btn" id="scEqBandReset3" title="รีเซ็ตจุด HIGH">r</button>
-            </div>
-            <input type="range" id="scEqGain3" min="-15" max="15" step="0.5" value="0" data-center="true" aria-label="High gain" />
-            <div class="sb-fq-grid">
-              <div class="sb-fq-col">
-                <label class="sb-sub"><span>FREQ</span><b id="scEqFreqVal3">8.0 kHz</b></label>
-                <input type="range" id="scEqFreq3" min="0" max="1000" step="1" value="867" aria-label="High frequency" />
-              </div>
-              <div class="sb-fq-col sb-q-col">
-                <label class="sb-sub"><span>Q</span><b id="scEqQVal3">0.7</b></label>
-                <input type="range" id="scEqQ3" min="0.3" max="10" step="0.1" value="0.7" aria-label="High Q" />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ACTIVE BAND CONTROL PANEL: shows sliders + type-in values for the tapped/dragged EQ/HPF/LPF point -->
-      <div class="sc-eq-single-panel" id="scEqSinglePanel">
-        <div class="sc-eq-single-head">
-          <span class="sc-eq-single-dot" id="scEqActiveDot"></span>
-          <strong id="scEqActiveName">LOW</strong>
-          <div class="sc-eq-point-chips" role="group" aria-label="เลือกย่าน EQ">
-            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="4">HPF</button>
-            <button type="button" class="sc-eq-point-chip is-active" data-sc-eq-point="0">LOW</button>
-            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="1">LO-MID</button>
-            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="2">HI-MID</button>
-            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="3">HIGH</button>
-            <button type="button" class="sc-eq-point-chip" data-sc-eq-point="5">LPF</button>
-          </div>
-          <select id="scEqActiveType" class="sb-type-sel" aria-label="Active band filter type">
-            <option value="lowshelf">Lo-Shelf</option>
-            <option value="peaking">Bell</option>
-            <option value="highshelf">Hi-Shelf</option>
-            <option value="highpass">Lo-Cut</option>
-            <option value="lowpass">Hi-Cut</option>
-            <option value="notch">Notch</option>
-          </select>
-          <select id="scEqActiveSlope" class="sb-type-sel" style="display:none;" aria-label="Active cut slope">
-            <option value="12">12dB</option>
-            <option value="18">18dB</option>
-            <option value="24">24dB</option>
-            <option value="36">36dB</option>
-            <option value="48">48dB</option>
-          </select>
-          <span class="sc-eq-spacer"></span>
-          <button type="button" id="scEqActivePwr" class="btn-sm" aria-pressed="false">OFF</button>
-          <button type="button" id="scEqActiveReset" class="btn-sm" title="รีเซ็ตจุดที่เลือกกลับค่าเริ่มต้น">RESET</button>
-        </div>
-        <div class="sc-eq-single-row" data-sc-row="gain">
-          <label class="sc-eq-single-label">GAIN</label>
-          <input type="range" id="scEqActiveGain" min="-15" max="15" step="0.5" value="0" data-center="true" aria-label="Active gain" />
-          <b id="scEqActiveGainVal" class="eq-val-editable">0.0 dB</b>
-        </div>
-        <div class="sc-eq-single-row">
-          <label class="sc-eq-single-label">FREQ</label>
-          <input type="range" id="scEqActiveFreq" min="0" max="1000" step="1" value="400" aria-label="Active frequency" />
-          <b id="scEqActiveFreqVal" class="eq-val-editable">400 Hz</b>
-        </div>
-        <div class="sc-eq-single-row" data-sc-row="q">
-          <label class="sc-eq-single-label">Q</label>
-          <input type="range" id="scEqActiveQ" min="0.3" max="10" step="0.1" value="1.4" aria-label="Active Q" />
-          <b id="scEqActiveQVal" class="eq-val-editable">1.4</b>
-        </div>
-      </div>
-    </section>
-  </div>
-
-  <!-- (Bus layer bar removed: channel strips select the channel to edit) -->
-
-  <!-- STUDIO ONE CONSOLE DECK: 4 BUS CHANNELS + FX REVERB + MAIN OUT -->
+  <!-- STUDIO ONE CONSOLE DECK: 6 PURE-GAIN CHANNEL FADERS + MAIN OUT -->
   <div class="s1-fader-deck">
     <div class="s1-channels-scroll">
       <div class="digital-fader-bank s1-fader-bank" id="scConsoleBank">
         <!-- LEFT ZONE: DATA TRACK (PA + IEM) -->
         <div class="fader-strip" id="scStrip-data" data-bus="data" data-zone="data">
           <div class="strip-zone-bar"><span class="strip-zone-label">DATA</span><span class="strip-out-pill out-pa">PA</span></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-data"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-data" min="0" max="2.0" step="0.01" value="1" aria-label="DATA volume fader" /></div>
+          <div class="v-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-data" min="0" max="2.0" step="0.01" value="1" aria-label="DATA volume fader" /></div>
           <div class="fader-db-readout" id="scDb-data">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="data" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="data" aria-pressed="false" title="Solo">S</button></div>
-          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="data" title="เลือก DATA (ดนตรีดาต้าออก PA) เพื่อแก้ EQ">DATA</button><span class="eq-led" id="scEqLed-data" title="สถานะ EQ"></span></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="data">DATA</button></div>
         </div>
         <div class="fader-strip" id="scStrip-dataclick" data-bus="dataclick" data-zone="data">
           <div class="strip-zone-bar"><span class="strip-zone-label">DATA</span><span class="strip-out-pill out-iem">IEM</span></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-dataclick"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-dataclick" min="0" max="2.0" step="0.01" value="1" aria-label="DATA CLICK volume fader" /></div>
+          <div class="v-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-dataclick" min="0" max="2.0" step="0.01" value="1" aria-label="DATA CLICK volume fader" /></div>
           <div class="fader-db-readout" id="scDb-dataclick">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="dataclick" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="dataclick" aria-pressed="false" title="Solo">S</button></div>
-          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="dataclick" title="เลือก CLICK (เมโทรนอมที่ฝังในไฟล์ดาต้า) เพื่อแก้ EQ">CLICK</button><span class="eq-led" id="scEqLed-dataclick" title="สถานะ EQ"></span></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="dataclick">CLICK</button></div>
         </div>
 
         <div class="s1-bank-divider" aria-hidden="true"></div>
@@ -1251,17 +1036,17 @@ OFF</button>
         <!-- MIDDLE ZONE: MPC PAD (PA + IEM) -->
         <div class="fader-strip" id="scStrip-sfx" data-bus="sfx" data-zone="pad">
           <div class="strip-zone-bar"><span class="strip-zone-label">MPC PAD</span><span class="strip-out-pill out-pa">PA</span></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-sfx"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfx" min="0" max="2.0" step="0.01" value="1" aria-label="PAD PA volume fader" /></div>
+          <div class="v-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfx" min="0" max="2.0" step="0.01" value="1" aria-label="PAD PA volume fader" /></div>
           <div class="fader-db-readout" id="scDb-sfx">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="sfx" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="sfx" aria-pressed="false" title="Solo">S</button></div>
-          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="sfx" title="เลือก PAD PA (แป้น MPC ฝั่งออกลำโพง PA) เพื่อแก้ EQ">PAD PA</button><span class="eq-led" id="scEqLed-sfx" title="สถานะ EQ"></span></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="sfx">PAD PA</button></div>
         </div>
         <div class="fader-strip" id="scStrip-sfxiem" data-bus="sfxiem" data-zone="pad">
           <div class="strip-zone-bar"><span class="strip-zone-label">MPC PAD</span><span class="strip-out-pill out-iem">IEM</span></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-sfxiem"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfxiem" min="0" max="2.0" step="0.01" value="1" aria-label="PAD IEM volume fader" /></div>
+          <div class="v-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-sfxiem" min="0" max="2.0" step="0.01" value="1" aria-label="PAD IEM volume fader" /></div>
           <div class="fader-db-readout" id="scDb-sfxiem">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="sfxiem" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="sfxiem" aria-pressed="false" title="Solo">S</button></div>
-          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="sfxiem" title="เลือก PAD IEM (แป้น MPC ฝั่งออกอินเอียร์/คลิก) เพื่อแก้ EQ">PAD IEM</button><span class="eq-led" id="scEqLed-sfxiem" title="สถานะ EQ"></span></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="sfxiem">PAD IEM</button></div>
         </div>
 
         <div class="s1-bank-divider" aria-hidden="true"></div>
@@ -1269,59 +1054,34 @@ OFF</button>
         <!-- RIGHT ZONE: APP PERC + APP METRO -->
         <div class="fader-strip" id="scStrip-perc" data-bus="perc" data-zone="perc">
           <div class="strip-zone-bar"><span class="strip-zone-label">APP LIVE</span><span class="strip-out-pill out-pa">PA</span></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-perc"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-perc" min="0" max="2.0" step="0.01" value="1" aria-label="PERC volume fader" /></div>
+          <div class="v-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-perc" min="0" max="2.0" step="0.01" value="1" aria-label="PERC volume fader" /></div>
           <div class="fader-db-readout" id="scDb-perc">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="perc" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="perc" aria-pressed="false" title="Solo">S</button></div>
-          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="perc" title="เลือก PERC (เพอร์คัสชันของแอพ) เพื่อแก้ EQ">PERC</button><span class="eq-led" id="scEqLed-perc" title="สถานะ EQ"></span></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="perc">PERC</button></div>
         </div>
         <div class="fader-strip" id="scStrip-metro" data-bus="metro" data-zone="metro">
           <div class="strip-zone-bar"><span class="strip-zone-label">APP LIVE</span><span class="strip-out-pill out-iem">IEM</span></div>
-          <div class="v-fader-well"><div class="ch-v-meter"><div class="ch-v-meter-fill" id="scMeter-metro"></div><div class="ch-v-meter-peak"></div></div><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-metro" min="0" max="2.0" step="0.01" value="1" aria-label="METRO volume fader" /></div>
+          <div class="v-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" class="v-fader-input" id="scCtlFader-metro" min="0" max="2.0" step="0.01" value="1" aria-label="METRO volume fader" /></div>
           <div class="fader-db-readout" id="scDb-metro">0.0 dB</div>
           <div class="strip-ms-row"><button type="button" class="btn-mute" data-sc-mute="metro" aria-pressed="false" title="Mute">M</button><button type="button" class="btn-solo" data-sc-solo="metro" aria-pressed="false" title="Solo">S</button></div>
-          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="metro" title="เลือก METRO (เมโทรนอมของแอพ) เพื่อแก้ EQ">METRO</button><span class="eq-led" id="scEqLed-metro" title="สถานะ EQ"></span></div>
+          <div class="strip-top-row strip-bottom-scribble"><button type="button" class="btn-ch-sel" data-sc-sel="metro">METRO</button></div>
         </div>
       </div>
       <div id="scBusBank" class="s1-bus-bank"></div>
     </div>
 
-    <!-- DOCKED FX REVERB CHANNEL STRIP -->
-    <aside class="s1-fx-strip" id="scFxReverbStrip" aria-label="FX Reverb Return Channel">
-      <div class="strip-zone-bar strip-zone-fx"><span class="strip-zone-label">FX RETURN</span><span class="strip-out-pill out-fx">FX</span></div>
-      <div class="s1-fx-param-box">
-        <label class="analog-ctrl"><span class="analog-ctrl-top"><span>DECAY</span><b id="scRevDecayVal">1.6s</b></span><input type="range" id="scRevDecay" min="0.3" max="4.5" step="0.1" value="1.6" /></label>
-      </div>
-      <div class="v-fader-well s1-master-fader-well">
-        <div class="v-fader-scale"><span>100</span><span>50</span><span>0</span></div>
-        <input type="range" id="scRevReturn" class="v-fader-input" min="0" max="1" step="0.01" value="0.5" aria-label="Reverb Return Level" />
-      </div>
-      <div class="fader-db-readout" id="scRevReturnVal">50%</div>
-      <div class="s1-fx-bottom-ctrl">
-        <button type="button" id="scFxReverbMute" class="btn-mute" aria-pressed="false" title="Mute Reverb Return">M</button>
-        <button type="button" id="scFxReverbMix" class="s1-fx-chip is-on" title="เปิด/ปิด Reverb Return (Mix)">MIX: ON</button>
-        <button type="button" id="scSendModeBtn" class="s1-fx-chip" title="สลับ fader ของช่องมิกเซอร์ เป็น SEND (เซนด์รีเวิร์บต่อช่อง) หรือ LEVEL (ระดับเสียง)">SEND</button>
-      </div>
-      <div class="strip-top-row strip-bottom-scribble">
-        <button type="button" class="s1-fx-scribble" id="scSelectReverb" title="เลือก FX REVERB เพื่อปรับ 4-Band EQ (HPF/LPF)">FX REVERB</button>
-        <span class="eq-led" id="scEqLed-reverb" title="สถานะ EQ ของ FX REVERB"></span>
-      </div>
-    </aside>
-
     <!-- DOCKED RIGHT-SIDE MAIN OUT MASTER CHANNEL -->
     <aside class="s1-master-strip" id="scMasterStrip" aria-label="Master Output Channel">
       <div class="strip-zone-bar strip-zone-master"><span class="strip-zone-label">MASTER</span><span class="strip-out-pill out-master">OUT</span></div>
       <div class="s1-master-fader-area">
-        <div class="s1-v-meter" aria-hidden="true"><div class="s1-v-meter-fill" id="scMasterMeterL"></div></div>
         <div class="v-fader-well s1-master-fader-well"><div class="v-fader-scale"><span>+6</span><span>0</span><span>-6</span><span>-12</span><span>-inf</span></div><input type="range" id="scMasterFader" class="v-fader-input" min="0" max="2.0" step="0.02" value="1" data-unity="true" aria-label="Master Fader" /></div>
-        <div class="s1-v-meter" aria-hidden="true"><div class="s1-v-meter-fill" id="scMasterMeterR"></div></div>
       </div>
       <div class="fader-db-readout" id="scMasterDb">0.0 dB</div>
       <div class="strip-ms-row s1-master-pwr-row">
         <button type="button" id="scMasterPower" class="s1-insert-pwr is-on" title="Master Output On/Off">MASTER: ON</button>
       </div>
       <div class="strip-top-row strip-bottom-scribble">
-        <button type="button" class="s1-master-scribble" id="scSelectMaster" title="เลือก MAIN OUT เพื่อปรับ Master PA EQ">MAIN OUT</button>
-        <span class="eq-led" id="scEqLed-master" title="สถานะ Master PA EQ"></span>
+        <button type="button" class="s1-master-scribble" id="scSelectMaster">MAIN OUT</button>
       </div>
     </aside>
   </div>
