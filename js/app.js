@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.1.17';
+    const APP_VERSION = '1.1.18';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -209,27 +209,8 @@
         let busComp = null;
         let busMakeup = null;
         let eqExit = out;
-        if (key === 'perc') {
-          busComp = scCtx.createDynamicsCompressor();
-          // Keep native stereo-safe clamped-max on DynamicsCompressorNode to avoid WebKit/iPadOS
-          // mono-compressor crackling; busMakeup downmixes [x,x] -> x at exact unity gain.
-          busComp.channelCount = 2;
-          busComp.channelCountMode = 'clamped-max';
-          busComp.channelInterpretation = 'speakers';
-          busComp.threshold.value = -12;
-          busComp.knee.value = 6;
-          busComp.ratio.value = 3;
-          busComp.attack.value = 0.008;
-          busComp.release.value = 0.12;
-          busMakeup = scCtx.createGain();
-          busMakeup.channelCount = 1;
-          busMakeup.channelCountMode = 'explicit';
-          busMakeup.channelInterpretation = 'speakers';
-          busMakeup.gain.value = Math.pow(10, -1.5 / 20); // -1.5 dB internal bus calibration (matches -14 LUFS DATA without 0 dBFS groove clipping; UI fader stays 0.0 dB)
-          busComp.connect(busMakeup);
-          busMakeup.connect(out);
-          eqExit = busComp;
-        }
+        // NOTE: Do NOT insert a DynamicsCompressorNode on the perc bus — WebKit/iPadOS
+        // DynamicsCompressor produces audible buzzing/pumping artifacts on decaying percussion tails.
         // Start bypassed (eqEntry -> eqExit); scApplyBusEq() inserts only active EQ/HPF/LPF stages.
         eqEntry.connect(eqExit);
         out.connect(end);
@@ -5046,11 +5027,14 @@
         set.forEach((v) => {
           try {
             // Smooth, click-free choke: asymptotic fade to silence (fast, but no mid-ring hard cut),
-            // then stop the source after the fade has fully decayed so long cymbals (gong/ching/chaab)
-            // cut without an audible pop/discontinuity.
+            // then stop all layer sources after the fade has fully decayed.
             v.gain.gain.cancelScheduledValues(time);
             v.gain.gain.setTargetAtTime(0.0001, time, 0.012);
-            v.src.stop(time + 0.09);
+            if (Array.isArray(v.srcs)) {
+              v.srcs.forEach((s) => { try { s.stop(time + 0.09); } catch (_) {} });
+            } else if (v.src) {
+              v.src.stop(time + 0.09);
+            }
           } catch (_) {}
         });
         set.clear();
@@ -5195,14 +5179,14 @@
       if (plan.length === 2 && inst.buffers[plan[0][0]] === inst.buffers[plan[1][0]]) plan = [[plan[0][0], 1]];
 
       const hitGain = audioCtx.createGain();
-      hitGain.gain.setValueAtTime(trim * instVol * handGain, time);
+      hitGain.gain.value = trim * instVol * handGain;
       let voiceTarget = hitGain;
       let tone = null;
       if (singleLayer) {
         tone = audioCtx.createBiquadFilter();
         tone.type = 'lowpass';
-        tone.frequency.setValueAtTime(cutoff, time);
-        tone.Q.setValueAtTime(0.5, time);
+        tone.frequency.value = Math.min(cutoff, (audioCtx.sampleRate || 44100) * 0.45);
+        tone.Q.value = 0.5;
         tone.connect(hitGain);
         voiceTarget = tone;
       }
@@ -5221,9 +5205,9 @@
         instEqNodes = eqSpecs.map((sp) => {
           const flt = audioCtx.createBiquadFilter();
           flt.type = sp.t;
-          flt.frequency.setValueAtTime(sp.f, time);
-          flt.Q.setValueAtTime(sp.q, time);
-          if (sp.g) flt.gain.setValueAtTime(sp.g, time);
+          flt.frequency.value = sp.f;
+          flt.Q.value = sp.q;
+          if (sp.g) flt.gain.value = sp.g;
           return flt;
         });
         for (let idx = 0; idx < instEqNodes.length - 1; idx++) {
@@ -5237,27 +5221,31 @@
 
       const voiceSet = percActiveVoices.get(inst.id) || new Set();
       percActiveVoices.set(inst.id, voiceSet);
-      const voice = { src: null, gain: hitGain };
+      const voice = { src: null, srcs: [], gain: hitGain };
       let remaining = plan.length;
       plan.forEach(([lvl, w]) => {
         const src = audioCtx.createBufferSource();
         src.buffer = inst.buffers[lvl];
         const humanCents = (Math.random() - 0.5) * (inst.id.startsWith('conga') || inst.id.startsWith('bongo') ? 20 : 8);
-        src.detune.setValueAtTime(tuneCents + handCents + humanCents - (vn < 0.4 ? 6 : 0), time);
+        src.detune.value = tuneCents + handCents + humanCents - (vn < 0.4 ? 6 : 0);
         const layerGain = audioCtx.createGain();
-        layerGain.gain.setValueAtTime(w, time);
+        layerGain.gain.value = w;
         src.connect(layerGain);
         layerGain.connect(voiceTarget);
-        if (!voice.src) voice.src = src; // choke stops the primary; the shared hitGain fade silences the rest
+        if (!voice.src) voice.src = src;
+        voice.srcs.push(src);
         src.onended = () => {
           try { src.disconnect(); layerGain.disconnect(); } catch (_) {}
           if (--remaining === 0) {
             voiceSet.delete(voice);
-            try {
-              if (instEqNodes) instEqNodes.forEach((n) => n.disconnect());
-              if (tone) tone.disconnect();
-              hitGain.disconnect();
-            } catch (_) {}
+            // Defer filter/gain disconnect slightly so BiquadFilter impulse tail decays cleanly without clicking on WebKit
+            setTimeout(() => {
+              try {
+                if (instEqNodes) instEqNodes.forEach((n) => n.disconnect());
+                if (tone) tone.disconnect();
+                hitGain.disconnect();
+              } catch (_) {}
+            }, 60);
           }
         };
         src.start(time);
