@@ -1,9 +1,19 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.4 — แสดงแถบ Toolbar ด้านบนหน้ามิกเซอร์ (AUDIO TEST / SCENE / RESET)",
+  "summary": "STAGE CONSOLE 1.2.5 — Full Audio Diagnostic Suite บน iPad (ตรวจ SRC ครบทุกกลุ่มเสียง, Soft-Ceiling, L/R Bleed, Stacked Stress, Clock Jitter + ปุ่มฟังเทียบ A/B)",
   "changelog": [
+    {
+      "version": "1.2.5",
+      "date": "2026-12-16",
+      "title": "Full On-Device iPad Audio Diagnostic Suite + Live A/B Audition",
+      "added": [
+        "อัปเกรด 🧪 AUDIO TEST ให้ตรวจครบ 4 ส่วน: (1) ระบบ/AudioContext/Latency, (2) คุณภาพ Resampling 44.1→Native ครบ 6 กลุ่มเสียง (ฉาบ/ฉิ่ง/กีโร/กลอง/คองก้า/เมโทรนอม), (3) วงจร Soft-Ceiling, L/R Isolation และ Stress Test กลองซ้อน 3 ชิ้น, (4) Audio Clock Jitter/Stall",
+        "เพิ่มปุ่มฟังเทียบสดในหน้าต่างเทส: ▶ 1kHz Sine (L/R), ▶ Chaab (Clean Sinc) เทียบ ▶ Chaab (WebKit Raw) และปุ่ม 📋 COPY ผลรายงาน"
+      ],
+      "fixed": []
+    },
     {
       "version": "1.2.4",
       "date": "2026-12-16",

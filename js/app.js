@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.4';
+    const APP_VERSION = '1.2.5';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -4027,59 +4027,237 @@
       if (!ov) {
         ov = document.createElement('div');
         ov.id = 'scDiagOverlay';
-        ov.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:rgba(0,0,0,.95);color:#e8e8e8;padding:14px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace;';
-        ov.innerHTML = '<button type="button" id="scDiagClose" style="font-size:16px;padding:8px 14px;margin-bottom:8px">✕ CLOSE</button><pre id="scDiagOut" style="white-space:pre-wrap;margin:0"></pre>';
+        ov.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:rgba(10,12,16,.97);color:#e8e8e8;padding:14px;overflow:auto;font:12.5px/1.5 ui-monospace,Menlo,monospace;';
+        ov.innerHTML =
+          '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;align-items:center;">' +
+            '<button type="button" id="scDiagClose" style="font-size:14px;padding:7px 12px;background:#334155;color:#fff;border:1px solid #64748b;border-radius:6px;">✕ CLOSE</button>' +
+            '<button type="button" id="scDiagCopy" style="font-size:14px;padding:7px 12px;background:#0f766e;color:#fff;border:1px solid #14b8a6;border-radius:6px;">📋 COPY</button>' +
+            '<button type="button" id="scDiagRerun" style="font-size:14px;padding:7px 12px;background:#1d4ed8;color:#fff;border:1px solid #3b82f6;border-radius:6px;">↻ RUN AGAIN</button>' +
+            '<button type="button" id="scDiagSineL" style="font-size:13px;padding:7px 10px;background:#1e293b;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;">▶ 1kHz Sine (L/PA)</button>' +
+            '<button type="button" id="scDiagSineR" style="font-size:13px;padding:7px 10px;background:#1e293b;color:#fbbf24;border:1px solid #fbbf24;border-radius:6px;">▶ 1kHz Sine (R/CLK)</button>' +
+            '<button type="button" id="scDiagChaabSinc" style="font-size:13px;padding:7px 10px;background:#14532d;color:#86efac;border:1px solid #22c55e;border-radius:6px;">▶ Chaab (Clean Sinc)</button>' +
+            '<button type="button" id="scDiagChaabRaw" style="font-size:13px;padding:7px 10px;background:#7c2d12;color:#fdba74;border:1px solid #f97316;border-radius:6px;">▶ Chaab (WebKit Raw)</button>' +
+          '</div>' +
+          '<pre id="scDiagOut" style="white-space:pre-wrap;margin:0;user-select:text;-webkit-user-select:text;"></pre>';
         document.body.appendChild(ov);
         ov.querySelector('#scDiagClose').addEventListener('click', () => { ov.style.display = 'none'; });
+        ov.querySelector('#scDiagRerun').addEventListener('click', () => { runAudioDiag(); });
+        ov.querySelector('#scDiagCopy').addEventListener('click', () => {
+          const txt = ov.querySelector('#scDiagOut')?.textContent || '';
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(() => notify('คัดลอกผล AUDIO TEST แล้ว ✓', 2200)).catch(() => notify('คัดลอกไม่สำเร็จ — แคปหน้าจอแทนได้เลย', 2500));
+          } else {
+            notify('แคปหน้าจอส่งให้ดูได้เลยครับ', 2500);
+          }
+        });
+        const playDiagSine = async (side) => {
+          await initAudioGraph(); await ensureAudioRunning();
+          const osc = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          const m = audioCtx.createChannelMerger(2);
+          osc.type = 'sine'; osc.frequency.value = 1000;
+          const now = audioCtx.currentTime;
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.25, now + 0.02); // -12 dBFS pure sine
+          g.gain.setValueAtTime(0.25, now + 1.9);
+          g.gain.linearRampToValueAtTime(0.0001, now + 2.0);
+          osc.connect(g); g.connect(m, 0, side === 'R' ? 1 : 0); m.connect(masterSafetyGain);
+          osc.start(now); osc.stop(now + 2.05);
+          osc.onended = () => { try { osc.disconnect(); g.disconnect(); m.disconnect(); } catch (_) {} };
+        };
+        ov.querySelector('#scDiagSineL').addEventListener('click', () => playDiagSine('L'));
+        ov.querySelector('#scDiagSineR').addEventListener('click', () => playDiagSine('R'));
+        ov.querySelector('#scDiagChaabSinc').addEventListener('click', async () => {
+          if (!window.__scDiagChaabSincBuf) { notify('รอผล AUDIO TEST เสร็จก่อนครับ', 2000); return; }
+          await initAudioGraph(); await ensureAudioRunning();
+          const s = audioCtx.createBufferSource(); s.buffer = window.__scDiagChaabSincBuf;
+          const g = audioCtx.createGain(); g.gain.value = 0.65;
+          const m = audioCtx.createChannelMerger(2);
+          s.connect(g); g.connect(m, 0, isClickOnLeft() ? 1 : 0); m.connect(masterSafetyGain);
+          s.start(); s.onended = () => { try { s.disconnect(); g.disconnect(); m.disconnect(); } catch (_) {} };
+        });
+        ov.querySelector('#scDiagChaabRaw').addEventListener('click', async () => {
+          if (!window.__scDiagChaabRawBuf) { notify('รอผล AUDIO TEST เสร็จก่อนครับ', 2000); return; }
+          await initAudioGraph(); await ensureAudioRunning();
+          const s = audioCtx.createBufferSource(); s.buffer = window.__scDiagChaabRawBuf;
+          const g = audioCtx.createGain(); g.gain.value = 0.65;
+          const m = audioCtx.createChannelMerger(2);
+          s.connect(g); g.connect(m, 0, isClickOnLeft() ? 1 : 0); m.connect(masterSafetyGain);
+          s.start(); s.onended = () => { try { s.disconnect(); g.disconnect(); m.disconnect(); } catch (_) {} };
+        });
       }
       ov.style.display = 'block';
       const outEl = ov.querySelector('#scDiagOut');
       const lines = [];
       const log = (s) => { lines.push(s); outEl.textContent = lines.join('\n'); };
-      const verdict = (v) => (v == null ? 'n/a' : (v >= 55 ? v.toFixed(1) + ' dB  ✅ ดี' : (v >= 40 ? v.toFixed(1) + ' dB  ⚠️ พอใช้' : v.toFixed(1) + ' dB  ❌ แย่ (เสียงกรอบ/ซ่า)')));
+      const dbStr = (v) => (v <= 1e-10 ? '-inf' : (20 * Math.log10(v)).toFixed(1) + ' dBFS');
+      const verdict = (v) => (v == null ? 'n/a' : (v >= 55 ? v.toFixed(1) + ' dB  ✅ ดี' : (v >= 40 ? v.toFixed(1) + ' dB  ⚠️ พอใช้' : v.toFixed(1) + ' dB  ❌ แย่ (ซ่า/aliasing)')));
       try {
         await initAudioGraph();
         await ensureAudioRunning();
-        log('STAGE CONSOLE v' + APP_VERSION + ' · AUDIO TEST');
-        log('AudioContext = ' + audioCtx.sampleRate + ' Hz · state=' + audioCtx.state);
-        log('baseLatency=' + (audioCtx.baseLatency != null ? (audioCtx.baseLatency * 1000).toFixed(1) + 'ms' : 'n/a') + '  outputLatency=' + (audioCtx.outputLatency != null ? (audioCtx.outputLatency * 1000).toFixed(1) + 'ms' : 'n/a'));
+        const sr = audioCtx.sampleRate;
+        log('================================================');
+        log('STAGE CONSOLE v' + APP_VERSION + ' · FULL AUDIO DIAGNOSTIC');
+        log('================================================');
+        log('[1] SYSTEM & AUDIOCONTEXT');
+        log('  UA           : ' + navigator.userAgent.slice(0, 96));
+        log('  sampleRate   : ' + sr + ' Hz | state=' + audioCtx.state);
+        log('  latency      : base=' + (audioCtx.baseLatency != null ? (audioCtx.baseLatency * 1000).toFixed(1) + 'ms' : 'n/a') + ' | out=' + (audioCtx.outputLatency != null ? (audioCtx.outputLatency * 1000).toFixed(1) + 'ms' : 'n/a'));
+        log('  channels     : count=' + audioCtx.destination.channelCount + ' / max=' + audioCtx.destination.maxChannelCount);
+        log('  audioSession : ' + (navigator.audioSession ? navigator.audioSession.type : 'unsupported'));
+        log('  bgKeepAlive  : ' + (bgKeepAliveEl ? (bgKeepAliveEl.paused ? 'paused' : 'playing') : 'none') + ' | Worklet=' + (pitchWorkletReady ? 'ready' : 'off'));
+        log('  clickChannel : ' + state.clickChannel + ' | masterGain=' + Number(state.masterOutGain ?? 1).toFixed(2));
         log('');
-        const rates = Array.from(new Set([audioCtx.sampleRate, 48000]));
-        for (const name of ['chaab-md-open', 'guiro-1-mid']) {
-          const resp = await fetch('./audio/' + name + '.wav');
-          const ab = await resp.arrayBuffer();
-          const wav = scDiagParseWav(ab);
-          const x = wav.x.subarray(0, Math.min(wav.x.length, wav.sr));
-          log('● ' + name + '.wav  (' + wav.sr + ' Hz, ' + (wav.x.length / wav.sr).toFixed(2) + ' s)');
-          for (const rate of rates) {
-            if (rate === wav.sr) { log('  → ' + rate + ' Hz: ไม่ต้องแปลง sample rate'); continue; }
-            log('  → แปลงเป็น ' + rate + ' Hz ... กำลังคำนวณ');
-            await new Promise((r) => setTimeout(r, 30));
-            const ref = scDiagSincResample(x, wav.sr, rate);
-            const lin = scDiagLinResample(x, wav.sr, rate);
-            const snrLin = scDiagSnr(ref, lin, rate);
-            let snrDec = null, snrPlay = null;
-            try {
-              const offD = new OfflineAudioContext(1, 1, rate);
-              const dec = await decodeAudio(offD, ab.slice(0));
-              snrDec = scDiagSnr(ref, dec.getChannelData(0).subarray(0, ref.length), rate);
-            } catch (e) { log('     decode error: ' + (e && e.message)); }
-            try {
+
+        log('[2] SAMPLE RATE CONVERSION (SRC) — ALL FAMILIES (44.1k -> ' + sr + ' Hz)');
+        const samples = [
+          ['chaab-md-open',     'Cymbal (Chaab)'],
+          ['ching-open',        'Cymbal (Ching)'],
+          ['guiro-1-mid',       'Scrape (Guiro)'],
+          ['glong2-large-hard', 'Drum (Glong)'],
+          ['conca-1-hi',        'Drum (Conga)'],
+          ['metronome-1-hi',    'Metronome Kit 1']
+        ];
+        const decodedForStress = {};
+        for (const [name, label] of samples) {
+          try {
+            const resp = await fetch('./audio/' + name + '.wav');
+            const ab = await resp.arrayBuffer();
+            const wav = scDiagParseWav(ab);
+            const x = wav.x.subarray(0, Math.min(wav.x.length, Math.floor(wav.sr * 0.55)));
+            if (sr === wav.sr) {
+              const dec = await decodeAudio(audioCtx, ab.slice(0));
+              decodedForStress[name] = dec;
+              if (name === 'chaab-md-open') { window.__scDiagChaabRawBuf = dec; window.__scDiagChaabSincBuf = dec; }
+              log('  ● ' + label.padEnd(16) + ' (' + wav.sr + 'Hz): 1:1 match ✅');
+            } else {
+              await new Promise((r) => setTimeout(r, 15));
+              const ref = scDiagSincResample(x, wav.sr, sr);
+              const lin = scDiagLinResample(x, wav.sr, sr);
+              const snrLin = scDiagSnr(ref, lin, sr);
+              const dec = await decodeAudio(audioCtx, ab.slice(0));
+              decodedForStress[name] = dec;
+              const snrDec = scDiagSnr(ref, dec.getChannelData(0).subarray(0, ref.length), sr);
               const b = audioCtx.createBuffer(1, x.length, wav.sr);
               b.getChannelData(0).set(x);
-              const offP = new OfflineAudioContext(1, ref.length + 512, rate);
-              const s = offP.createBufferSource();
-              s.buffer = b; s.connect(offP.destination); s.start(0);
+              const offP = new OfflineAudioContext(1, ref.length + 512, sr);
+              const s = offP.createBufferSource(); s.buffer = b; s.connect(offP.destination); s.start(0);
               const r2 = await offP.startRendering();
-              snrPlay = scDiagSnr(ref, r2.getChannelData(0).subarray(0, ref.length), rate);
-            } catch (e) { log('     playback error: ' + (e && e.message)); }
-            log('     อ้างอิง "linear interpolation" = ' + snrLin.toFixed(1) + ' dB');
-            log('     decodeAudioData      : ' + verdict(snrDec));
-            log('     แปลงตอนเล่น (source) : ' + verdict(snrPlay));
+              const snrPlay = scDiagSnr(ref, r2.getChannelData(0).subarray(0, ref.length), sr);
+              if (name === 'chaab-md-open') {
+                window.__scDiagChaabRawBuf = dec;
+                const fullRef = scDiagSincResample(wav.x.subarray(0, Math.min(wav.x.length, wav.sr * 2)), wav.sr, sr);
+                const sb = audioCtx.createBuffer(1, fullRef.length, sr);
+                const sd = sb.getChannelData(0);
+                for (let i = 0; i < fullRef.length; i++) sd[i] = fullRef[i];
+                window.__scDiagChaabSincBuf = sb;
+              }
+              log('  ● ' + label.padEnd(16) + ' | linRef=' + snrLin.toFixed(1) + 'dB | dec=' + verdict(snrDec) + ' | play=' + verdict(snrPlay));
+            }
+          } catch (e) {
+            log('  ● ' + label + ': ERROR ' + (e && e.message));
           }
-          log('');
         }
-        log('✓ เสร็จ — แคปหน้าจอนี้ส่งให้ดูได้เลยครับ');
+        log('');
+
+        log('[3] CIRCUIT TESTS (Soft-Ceiling / L-R Isolation / Idle Floor)');
+        // 3a. Soft-ceiling linear transparency (-6 dBFS) & overdrive clamp (+3 dBFS)
+        const testCeil = async (ampIn) => {
+          const n = Math.floor(sr * 0.25);
+          const off = new OfflineAudioContext(1, n, sr);
+          const osc = off.createOscillator(); osc.frequency.value = 1000;
+          const g = off.createGain(); g.gain.value = ampIn;
+          const pre = off.createGain(); pre.gain.value = 0.5;
+          const ws = off.createWaveShaper(); ws.oversample = '2x';
+          const N = 4096, curve = new Float32Array(N), knee = 0.596, head = 0.154;
+          for (let i = 0; i < N; i++) {
+            const v = ((i / (N - 1)) * 2 - 1) * 2.0, av = Math.abs(v);
+            curve[i] = av <= knee ? v : Math.sign(v) * (knee + head * Math.tanh((av - knee) / head));
+          }
+          ws.curve = curve;
+          osc.connect(g); g.connect(pre); pre.connect(ws); ws.connect(off.destination);
+          osc.start(0);
+          const r = await off.startRendering();
+          const d = r.getChannelData(0);
+          let pk = 0, bad = 0;
+          for (let i = 200; i < d.length; i++) {
+            const a = Math.abs(d[i]);
+            if (!Number.isFinite(a)) bad++; else if (a > pk) pk = a;
+          }
+          return { pk, bad, d };
+        };
+        const cLin = await testCeil(0.5); // -6 dBFS (linear)
+        const cOvd = await testCeil(1.414); // +3 dBFS (overdrive)
+        log('  Soft-Ceiling @ -6 dBFS : pk=' + dbStr(cLin.pk) + ' | NaN=' + cLin.bad + (Math.abs(cLin.pk - 0.5) < 0.01 && cLin.bad === 0 ? ' ✅ Linear' : ' ❌'));
+        log('  Soft-Ceiling @ +3 dBFS : pk=' + dbStr(cOvd.pk) + ' | NaN=' + cOvd.bad + (cOvd.pk <= 0.76 && cOvd.bad === 0 ? ' ✅ Clamped <= -2.4dBFS' : ' ❌'));
+
+        // 3b. L/R ChannelMerger digital isolation
+        {
+          const n = Math.floor(sr * 0.15);
+          const off = new OfflineAudioContext(2, n, sr);
+          const osc = off.createOscillator(); osc.frequency.value = 1000;
+          const g = off.createGain(); g.gain.value = 0.5;
+          const m = off.createChannelMerger(2);
+          osc.connect(g); g.connect(m, 0, 0); m.connect(off.destination);
+          osc.start(0);
+          const r = await off.startRendering();
+          let pkL = 0, pkR = 0;
+          const dL = r.getChannelData(0), dR = r.getChannelData(1);
+          for (let i = 0; i < n; i++) { pkL = Math.max(pkL, Math.abs(dL[i])); pkR = Math.max(pkR, Math.abs(dR[i])); }
+          log('  L->R Digital Bleed     : L=' + dbStr(pkL) + ' | R=' + dbStr(pkR) + (pkR < 1e-6 ? ' ✅ 0 Bleed' : ' ❌ BLEED!'));
+        }
+
+        // 3c. Stacked percussion stress test (Glong + Chaab + Conga simultaneously through -3.5dB trim + Soft-Ceiling)
+        {
+          const names = ['glong2-large-hard', 'chaab-md-open', 'conca-1-hi'].filter((k) => decodedForStress[k]);
+          if (names.length) {
+            const n = Math.floor(sr * 0.8);
+            const off = new OfflineAudioContext(1, n, sr);
+            const busTrim = off.createGain(); busTrim.gain.value = Math.pow(10, -3.5 / 20);
+            const pre = off.createGain(); pre.gain.value = 0.5;
+            const ws = off.createWaveShaper(); ws.oversample = '2x';
+            const N = 4096, curve = new Float32Array(N), knee = 0.596, head = 0.154;
+            for (let i = 0; i < N; i++) {
+              const v = ((i / (N - 1)) * 2 - 1) * 2.0, av = Math.abs(v);
+              curve[i] = av <= knee ? v : Math.sign(v) * (knee + head * Math.tanh((av - knee) / head));
+            }
+            ws.curve = curve;
+            busTrim.connect(pre); pre.connect(ws); ws.connect(off.destination);
+            names.forEach((k) => {
+              const s = off.createBufferSource(); s.buffer = decodedForStress[k]; s.connect(busTrim); s.start(0);
+            });
+            const r = await off.startRendering();
+            const d = r.getChannelData(0);
+            let pk = 0, sq = 0, clips = 0, bad = 0;
+            for (let i = 0; i < d.length; i++) {
+              const a = Math.abs(d[i]);
+              if (!Number.isFinite(a)) bad++;
+              else { if (a > pk) pk = a; if (a >= 0.99) clips++; sq += a * a; }
+            }
+            log('  3-Drum Stacked Stress  : pk=' + dbStr(pk) + ' | rms=' + dbStr(Math.sqrt(sq / d.length)) + ' | clips=' + clips + ' | NaN=' + bad + (clips === 0 && bad === 0 ? ' ✅' : ' ❌'));
+          }
+        }
+        log('');
+
+        log('[4] REAL-TIME AUDIO CLOCK JITTER TEST (1.5s)...');
+        await new Promise((r) => setTimeout(r, 20));
+        const t0Perf = performance.now(), t0Aud = audioCtx.currentTime;
+        let maxGapMs = 0, prevPerf = t0Perf, prevAud = t0Aud, stalls = 0;
+        for (let step = 0; step < 30; step++) {
+          await new Promise((r) => setTimeout(r, 50));
+          const pNow = performance.now(), aNow = audioCtx.currentTime;
+          const dP = pNow - prevPerf, dA = (aNow - prevAud) * 1000;
+          if (dP > maxGapMs) maxGapMs = dP;
+          if (dA < 10) stalls++;
+          prevPerf = pNow; prevAud = aNow;
+        }
+        const totalDriftMs = ((audioCtx.currentTime - t0Aud) * 1000) - (performance.now() - t0Perf);
+        log('  Clock Drift (1.5s)     : ' + totalDriftMs.toFixed(1) + ' ms | maxTimerGap=' + maxGapMs.toFixed(1) + ' ms | audioStalls=' + stalls + (stalls === 0 ? ' ✅' : ' ❌ STALL'));
+        log('');
+        log('✓ เสร็จครบทุกวงจร! ลองกดปุ่มข้างบนฟังเทียบ:');
+        log('  • ▶ 1kHz Sine (L/PA) -> ถ้าเสียงไซน์เรียบๆ นี้ยังมีซ่า/แตก = เป็นที่ Belkin/iPadOS');
+        log('  • ▶ Chaab (Clean Sinc) เทียบ ▶ Chaab (WebKit Raw) -> ฟังว่าต่างกันไหม');
+        log('  • กด 📋 COPY หรือแคปหน้าจอนี้ส่งให้ผมได้เลยครับ');
       } catch (e) {
         log('ERROR: ' + (e && e.message ? e.message : e));
       }
