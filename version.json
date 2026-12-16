@@ -1,9 +1,19 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.0 — Pure-Gain Audio Engine สำหรับเล่นสดบน iPad (ถอด Live EQ / Reverb / Limiter / RTA DSP ออกทั้งหมด เหลือเฉพาะเฟดเดอร์ปรับระดับเสียง + Mute/Solo + Scene)",
+  "summary": "STAGE CONSOLE 1.2.1 — แก้ Digital Hard-Clipping บน iPadOS CoreAudio (เพิ่ม -3.5 dB PERC Headroom + Transparent Soft-Clip Ceiling -0.82 dBFS)",
   "changelog": [
+    {
+      "version": "1.2.1",
+      "date": "2026-12-16",
+      "title": "iPadOS Anti-Clip Headroom & Transparent Soft-Ceiling Fix",
+      "added": [],
+      "fixed": [
+        "เพิ่ม Headroom Trim -3.5 dB บนบัส PERC เพื่อไม่ให้กลอง/ฉาบที่ตีซ้อนกันพุ่งทะลุ 0 dBFS บน iPadOS CoreAudio",
+        "ใส่ Transparent Soft-Clip Safety Ceiling (-0.82 dBFS, Linear 100% ต่ำกว่า -3.1 dBFS, oversample 2x) แยก L/R ก่อนออกเอาต์พุต กันเสียงคลิปแตกซ่า/ซึบๆซับๆ บน iPad โดยไม่ใช้ DynamicsCompressor"
+      ]
+    },
     {
       "version": "1.2.0",
       "date": "2026-12-16",

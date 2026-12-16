@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.0';
+    const APP_VERSION = '1.2.1';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
@@ -107,8 +107,9 @@
       ['L', 'R'].forEach((side) => {
         const sn = ns[side];
         if (!sn || !sn.out) return;
+        const targetGain = level * (sn.busTrim || 1);
         try { sn.out.gain.cancelScheduledValues(now); } catch (_) {}
-        sn.out.gain.setTargetAtTime(level, now, 0.005);
+        sn.out.gain.setTargetAtTime(targetGain, now, 0.005);
       });
     }
     function scApplyAllBusMuteSolo() { Object.keys(scBusEqNodes).forEach(scApplyBusMuteSolo); }
@@ -172,10 +173,12 @@
         out.channelCount = 1;
         out.channelCountMode = 'explicit';
         out.channelInterpretation = 'speakers';
-        out.gain.value = 1;
+        // Give perc bus -3.5 dB internal headroom trim so stacked drums/cymbals stay well below 0 dBFS on iPadOS
+        const busTrim = (key === 'perc') ? Math.pow(10, -3.5 / 20) : 1;
+        out.gain.value = busTrim;
         g.connect(out);
         out.connect(end);
-        return { tone: [], hpf: [], eq: [], lpf: [], comp: null, makeup: null, out, eqEntry: g, eqExit: out, _chain: [] };
+        return { tone: [], hpf: [], eq: [], lpf: [], comp: null, makeup: null, out, busTrim, eqEntry: g, eqExit: out, _chain: [] };
       };
       const prevNs = scBusEqNodes[key];
       if (prevNs) {
@@ -3791,16 +3794,44 @@
         limiterCeilingGainR = makeMonoGain();
         limiterCeilingGainL.gain.value = 1;
         limiterCeilingGainR.gain.value = 1;
+        // Transparent C1-smooth soft-clipping safety ceiling (-0.82 dBFS) using WaveShaperNode.
+        // 100% bit-exact linear (y = x) below -3.1 dBFS; smoothly rounds peaks up to +6 dBFS so
+        // iPadOS CoreAudio NEVER flat-top hard-clips into crackling/buzzing distortion.
+        const makeSoftCeiling = () => {
+          const pre = makeMonoGain();
+          pre.gain.value = 0.5; // maps [-2.0..+2.0] (+6 dBFS) into WaveShaper's [-1..+1] domain
+          const ws = audioCtx.createWaveShaper();
+          ws.channelCount = 1;
+          ws.channelCountMode = 'explicit';
+          ws.channelInterpretation = 'speakers';
+          ws.oversample = '2x';
+          const N = 4096;
+          const curve = new Float32Array(N);
+          const knee = 0.70;    // linear up to -3.1 dBFS
+          const head = 0.21;    // asymptote at 0.91 (-0.82 dBFS)
+          for (let i = 0; i < N; i++) {
+            const v = ((i / (N - 1)) * 2 - 1) * 2.0; // real signal [-2.0..+2.0]
+            const av = Math.abs(v);
+            curve[i] = av <= knee ? v : Math.sign(v) * (knee + head * Math.tanh((av - knee) / head));
+          }
+          ws.curve = curve;
+          pre.connect(ws);
+          return { in: pre, out: ws };
+        };
+        const softCeilL = makeSoftCeiling();
+        const softCeilR = makeSoftCeiling();
         mergerNode = audioCtx.createChannelMerger(2);
-        // Pure-Gain Dual-Mono Master Chain (zero Compressor, zero AnalyserNode overhead on iPadOS)
+        // Pure-Gain Dual-Mono Master Chain + Transparent Soft-Clip Safety Ceiling
         limiterL.connect(masterOutGainL);
         masterOutGainL.connect(masterPostEqL);
         masterPostEqL.connect(limiterCeilingGainL);
-        limiterCeilingGainL.connect(mergerNode, 0, 0);
+        limiterCeilingGainL.connect(softCeilL.in);
+        softCeilL.out.connect(mergerNode, 0, 0);
         limiterR.connect(masterOutGainR);
         masterOutGainR.connect(masterPostEqR);
         masterPostEqR.connect(limiterCeilingGainR);
-        limiterCeilingGainR.connect(mergerNode, 0, 1);
+        limiterCeilingGainR.connect(softCeilR.in);
+        softCeilR.out.connect(mergerNode, 0, 1);
         mergerNode.connect(masterSafetyGain);
         masterAnalyser = null;
         masterAnalyserL = null;
