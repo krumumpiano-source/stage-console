@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.8 — แก้เสียงซึบในเพอร์คัชชันด้วยการกู้ตัวอย่างสะอาด + normalize ระดับให้เสมอกัน และบังคับโหลดแคชเสียงใหม่",
+  "summary": "STAGE CONSOLE 1.2.9 — กู้ความยาวเต็มของ guiro (เสียง scrape ถูกตัดสั้น) และแก้ cache เสียง",
   "changelog": [
+    {
+      "version": "1.2.9",
+      "date": "2026-12-16",
+      "title": "Fix guiro — restore full-length scrape samples",
+      "added": [],
+      "fixed": [
+        "กู้ความยาวเต็มของ guiro (515ms → 1180ms) ที่ถูกตัดสั้นจาก tail 0.5s ทำให้เสียง scrape เล่นไม่สมบูรณ์"
+      ]
+    },
     {
       "version": "1.2.8",
       "date": "2026-12-16",
