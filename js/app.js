@@ -14261,7 +14261,13 @@
           }
           clearTimeout(delBtn._armTimer);
           delBtn.disabled = true;
-          await deleteLibrarySong(song);
+          try { await deleteLibrarySong(song); } finally {
+            // On success the list is re-rendered (button is detached); on a guarded no-op the
+            // button stays in place and must be re-enabled.
+            delBtn.disabled = false;
+            delBtn.dataset.armed = '0';
+            delBtn.textContent = '🗑';
+          }
         });
 
         btns.append(prevBtn, addBtn, loadBtn, delBtn);
