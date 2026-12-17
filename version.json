@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.18",
+  "version": "1.2.19",
   "releaseDate": "2026-12-17",
-  "summary": "STAGE CONSOLE 1.2.18 — เสียงนับ COUNT-IN ครบ 1–16 ทุกไทม์ซิกเนเจอร์ พร้อมเลือกภาษาไทย/อังกฤษ",
+  "summary": "STAGE CONSOLE 1.2.19 — ย้อนเสียงนับ COUNT-IN กลับเป็น 1-2-3-4 ชุดเดิม (เก็บฟุตสวิต Bluetooth ไว้)",
   "changelog": [
+    {
+      "version": "1.2.19",
+      "date": "2026-12-17",
+      "title": "ย้อนเสียงนับกลับเป็นชุดเดิม 1-2-3-4 (พักงานเสียงนับ 1–16 ไว้ทำต่อ)",
+      "changed": [
+        "กลับมาใช้ไฟล์ count-1.wav..count-4.wav เดิมสำหรับเสียงนับ 1-2-3-4",
+        "คงฟีเจอร์ Bluetooth foot switch (Learn mode) ไว้ครบถ้วน — ช่อง COUNT-IN WAV SLOTS กลับเป็น 4 ช่องเดิม"
+      ]
+    },
     {
       "version": "1.2.18",
       "date": "2026-12-17",

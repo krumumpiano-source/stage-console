@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.18';
+    const APP_VERSION = '1.2.19';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
@@ -2830,7 +2830,6 @@
       metroBeatVol: 1.0,
       metroSubVol: 1.0,
       voiceCountVol: 1.0,
-      voiceCountLang: 'eng',
       percVelS: 0.50,
       percVelM: 0.75,
       percVelH: 1.0,
@@ -3024,19 +3023,12 @@
       beat:   { buffer: null, name: 'Bundled Kit Mid' },
       sub:    { buffer: null, name: 'Bundled Kit Low' }
     };
-    const voiceCountSlots = [];
-    for (let i = 1; i <= 16; i++) {
-      const nn = String(i).padStart(2, '0');
-      voiceCountSlots.push({
-        buffer: null,
-        name: `Count ${i}.wav`,
-        bundledUrlEn: `./audio/count-eng-${nn}.wav`,
-        bundledUrlTh: `./audio/count-thai-${nn}.wav`
-      });
-    }
-    function voiceCountBundledUrl(slot) {
-      return (state.voiceCountLang === 'thai' ? slot.bundledUrlTh : slot.bundledUrlEn) || null;
-    }
+    const voiceCountSlots = [
+      { buffer: null, name: 'Count 1.wav', bundledUrl: './audio/count-1.wav' },
+      { buffer: null, name: 'Count 2.wav', bundledUrl: './audio/count-2.wav' },
+      { buffer: null, name: 'Count 3.wav', bundledUrl: './audio/count-3.wav' },
+      { buffer: null, name: 'Count 4.wav', bundledUrl: './audio/count-4.wav' }
+    ];
     let bundledSamplesPromise = null;
     const activeChingVoices = new Set();
     let pendingMetroSlotKey = null;
@@ -3057,7 +3049,6 @@
         metroBeatVol: state.metroBeatVol,
         metroSubVol: state.metroSubVol,
         voiceCountVol: state.voiceCountVol,
-        voiceCountLang: state.voiceCountLang,
         percVelS: state.percVelS,
         percVelM: state.percVelM,
         percVelH: state.percVelH,
@@ -4692,10 +4683,8 @@
       if (!audioCtx) return;
       let loadedAny = false;
       const jobs = voiceCountSlots.map(async (slot, idx) => {
-        if (!slot || slot.buffer || slot.cleared) return;
-        const url = voiceCountBundledUrl(slot);
-        if (!url) return;
-        const buf = await fetchAndDecodeWav(url);
+        if (!slot || slot.buffer || !slot.bundledUrl || slot.cleared) return;
+        const buf = await fetchAndDecodeWav(slot.bundledUrl);
         if (buf && !slot.buffer) {
           slot.buffer = buf;
           slot.name = `Count ${idx + 1}.wav`;
@@ -6827,7 +6816,12 @@
     }
 
     function getVoiceCountSlotForBeat(beatIndex) {
-      return Math.max(0, Math.min(voiceCountSlots.length - 1, beatIndex));
+      const ts = `${state.beatsPerBar}/${state.beatUnit}`;
+      if (ts === '2/4' || ts === '3/4' || ts === '4/4') return Math.min(3, beatIndex);
+      if (ts === '5/4') return beatIndex < 3 ? beatIndex : beatIndex - 3;
+      if (ts === '6/8' || ts === '9/8' || ts === '12/8') return beatIndex % 3;
+      if (ts === '7/8') return [0, 1, 0, 1, 0, 1, 2][beatIndex] ?? (beatIndex % 4);
+      return beatIndex % 4;
     }
 
     // The 1-2-3-4 count must sit at the same level as the click it leads into, so it rides the
@@ -6857,8 +6851,8 @@
         return true;
       }
       // Clean pitched fallback when WAVs are not yet loaded
-      if (beatIndex < 16) {
-        const freqs = [1174.66, 880.0, 987.77, 1046.5, 1108.73, 1318.51, 1396.91, 1567.98, 1760.0, 1975.53, 2093.0, 2349.32, 2637.02, 2793.83, 3135.96, 3520.0];
+      if (beatIndex < 4) {
+        const freqs = [1174.66, 880.0, 987.77, 1046.5];
         const osc = audioCtx.createOscillator();
         const env = audioCtx.createGain();
         osc.type = 'triangle';
@@ -12793,31 +12787,6 @@
       }
     });
 
-    function syncVoiceCountLangUI() {
-      document.querySelectorAll('[data-vc-lang]').forEach((btn) => {
-        btn.classList.toggle('btn-on', btn.dataset.vcLang === state.voiceCountLang);
-      });
-    }
-    document.querySelectorAll('[data-vc-lang]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const lang = btn.dataset.vcLang;
-        if (!lang || state.voiceCountLang === lang) return;
-        state.voiceCountLang = lang;
-        voiceCountSlots.forEach((slot, idx) => {
-          if (!slot.custom && !slot.cleared) {
-            slot.buffer = null;
-            slot.name = `Count ${idx + 1}.wav`;
-          }
-        });
-        syncVoiceCountLangUI();
-        refreshVoiceCountUI();
-        await initAudioGraph().catch(() => {});
-        void ensureVoiceCountLoaded();
-        persistConsolePreferences();
-      });
-    });
-    syncVoiceCountLangUI();
-
     document.querySelectorAll('[data-vc-load]').forEach((btn) => {
       btn.addEventListener('click', () => {
         pendingVoiceCountIdx = Number(btn.dataset.vcLoad);
@@ -12839,7 +12808,6 @@
         voiceCountSlots[idx].buffer = await decodeAudio(audioCtx, raw.slice(0));
         voiceCountSlots[idx].name = file.name;
         voiceCountSlots[idx].cleared = false;
-        voiceCountSlots[idx].custom = true;
         await saveSettingToDB(`voice_count_${idx}`, { name: file.name, audioData: raw.slice(0) });
         refreshVoiceCountUI();
       } catch (_) {
@@ -12860,7 +12828,6 @@
         const idx = Number(btn.dataset.vcClr);
         voiceCountSlots[idx].buffer = null;
         voiceCountSlots[idx].cleared = true;
-        voiceCountSlots[idx].custom = false;
         voiceCountSlots[idx].name = `Default ${idx + 1}`;
         await saveSettingToDB(`voice_count_${idx}`, { cleared: true });
         refreshVoiceCountUI();
@@ -12885,7 +12852,6 @@
             voiceCountSlots[i].buffer = await decodeAudio(audioCtx, s.audioData.slice(0));
             voiceCountSlots[i].name = s.name || `Count ${i + 1}`;
             voiceCountSlots[i].cleared = false;
-            voiceCountSlots[i].custom = true;
           } catch (_) {}
         }
       }
@@ -13170,8 +13136,7 @@
       await ensureAudioRunning();
       const beatSec = 60 / Math.max(30, Math.min(280, state.bpm || 120));
       const base = audioCtx.currentTime + 0.03;
-      const beats = Math.max(1, Math.min(16, state.beatsPerBar || 4));
-      for (let i = 0; i < beats; i++) {
+      for (let i = 0; i < 4; i++) {
         triggerVoiceCountBeat(i, base + i * beatSec);
       }
     });
@@ -13371,7 +13336,6 @@
         if (typeof prefs.metroBeatVol === 'number') state.metroBeatVol = prefs.metroBeatVol;
         if (typeof prefs.metroSubVol === 'number') state.metroSubVol = prefs.metroSubVol;
         if (typeof prefs.voiceCountVol === 'number') state.voiceCountVol = prefs.voiceCountVol;
-        if (prefs.voiceCountLang === 'thai' || prefs.voiceCountLang === 'eng') state.voiceCountLang = prefs.voiceCountLang;
         if (typeof prefs.percVelS === 'number') state.percVelS = prefs.percVelS;
         if (typeof prefs.percVelM === 'number') state.percVelM = prefs.percVelM;
         if (typeof prefs.percVelH === 'number') state.percVelH = prefs.percVelH;
@@ -13503,7 +13467,6 @@
         b.classList.toggle('btn-on', Number(b.dataset.metroKit) === state.metroSoundKit);
       });
       updateVoiceCountButtonUI();
-      syncVoiceCountLangUI();
 
       toggleTempoMapBtn.classList.toggle('btn-on', state.tempoMapEnabled);
       toggleTempoMapBtn.textContent = `MAP: ${state.tempoMapEnabled ? 'ON' : 'OFF'}`;
@@ -13671,10 +13634,7 @@
         if (activeKit && activeKit.urls) {
           ['accent', 'beat', 'sub'].forEach((s) => addUrl(activeKit.urls[s]));
         }
-        voiceCountSlots.forEach((slot) => {
-          addUrl(slot.bundledUrlEn);
-          addUrl(slot.bundledUrlTh);
-        });
+        voiceCountSlots.forEach((slot) => addUrl(slot.bundledUrl));
         percussionInstruments.forEach((inst) => {
           if (inst && inst.urls) Object.values(inst.urls).forEach(addUrl);
         });

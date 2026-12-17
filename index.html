@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.2.18" />
+  <link rel="stylesheet" href="./style.css?v=1.2.19" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -59,7 +59,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.2.18</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.2.19</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -778,8 +778,8 @@ OFF</button>
                 <input id="metroSubVolSlider" type="range" min="0" max="1.5" step="0.05" value="1" aria-label="Metronome Subdivision Volume" />
               </div>
               <div class="lr-box">
-                <div class="lr-head"><span class="dim-txt">COUNT-IN (เสียงนับ 1–16)</span><span id="voiceCountVolVal">100%</span></div>
-                <input id="voiceCountVolSlider" type="range" min="0" max="2.5" step="0.05" value="1" aria-label="Voice Count-In 1 to 16 Volume" />
+                <div class="lr-head"><span class="dim-txt">COUNT-IN 1–4 (เสียงนับ)</span><span id="voiceCountVolVal">100%</span></div>
+                <input id="voiceCountVolSlider" type="range" min="0" max="2.5" step="0.05" value="1" aria-label="Voice Count-In 1 to 4 Volume" />
               </div>
             </div>
           </div>
@@ -906,14 +906,9 @@ OFF</button>
           </div>
 
           <div class="section">
-            <div class="section-head" style="flex-wrap:wrap;gap:6px;">
-              <span class="section-label">COUNT-IN WAV SLOTS (เสียงนับ 1–16)</span>
-              <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-left:auto;">
-                <span class="dim-txt" style="font-size:0.72rem;">ภาษา:</span>
-                <button type="button" data-vc-lang="eng" class="btn-sm guard">🇬🇧 ENG</button>
-                <button type="button" data-vc-lang="thai" class="btn-sm guard">🇹🇭 THAI</button>
-                <button type="button" id="testVoiceCountAllBtn" class="btn-sm btn-live guard">▶ TEST COUNT</button>
-              </div>
+            <div class="section-head">
+              <span class="section-label">COUNT-IN 1–4 WAV SLOTS (เสียงนับ 1-2-3-4)</span>
+              <button type="button" id="testVoiceCountAllBtn" class="btn-sm btn-live guard">▶ TEST 1-2-3-4</button>
             </div>
             <input id="voiceCountFileInput" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.caf,.ogg,.opus,.mp4" style="display:none;" />
             <div class="row-4 count-in-grid">
@@ -951,114 +946,6 @@ OFF</button>
                   <button class="guard" data-vc-load="3">+WAV</button>
                   <button class="guard" data-vc-test="3">TEST</button>
                   <button class="guard" data-vc-clr="3">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 5</span><span id="vcStatus4" class="dim-txt">SYNTH</span></div>
-                <div id="vcName4" class="metro-slot-name">Default 5</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="4">+WAV</button>
-                  <button class="guard" data-vc-test="4">TEST</button>
-                  <button class="guard" data-vc-clr="4">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 6</span><span id="vcStatus5" class="dim-txt">SYNTH</span></div>
-                <div id="vcName5" class="metro-slot-name">Default 6</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="5">+WAV</button>
-                  <button class="guard" data-vc-test="5">TEST</button>
-                  <button class="guard" data-vc-clr="5">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 7</span><span id="vcStatus6" class="dim-txt">SYNTH</span></div>
-                <div id="vcName6" class="metro-slot-name">Default 7</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="6">+WAV</button>
-                  <button class="guard" data-vc-test="6">TEST</button>
-                  <button class="guard" data-vc-clr="6">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 8</span><span id="vcStatus7" class="dim-txt">SYNTH</span></div>
-                <div id="vcName7" class="metro-slot-name">Default 8</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="7">+WAV</button>
-                  <button class="guard" data-vc-test="7">TEST</button>
-                  <button class="guard" data-vc-clr="7">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 9</span><span id="vcStatus8" class="dim-txt">SYNTH</span></div>
-                <div id="vcName8" class="metro-slot-name">Default 9</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="8">+WAV</button>
-                  <button class="guard" data-vc-test="8">TEST</button>
-                  <button class="guard" data-vc-clr="8">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 10</span><span id="vcStatus9" class="dim-txt">SYNTH</span></div>
-                <div id="vcName9" class="metro-slot-name">Default 10</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="9">+WAV</button>
-                  <button class="guard" data-vc-test="9">TEST</button>
-                  <button class="guard" data-vc-clr="9">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 11</span><span id="vcStatus10" class="dim-txt">SYNTH</span></div>
-                <div id="vcName10" class="metro-slot-name">Default 11</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="10">+WAV</button>
-                  <button class="guard" data-vc-test="10">TEST</button>
-                  <button class="guard" data-vc-clr="10">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 12</span><span id="vcStatus11" class="dim-txt">SYNTH</span></div>
-                <div id="vcName11" class="metro-slot-name">Default 12</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="11">+WAV</button>
-                  <button class="guard" data-vc-test="11">TEST</button>
-                  <button class="guard" data-vc-clr="11">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 13</span><span id="vcStatus12" class="dim-txt">SYNTH</span></div>
-                <div id="vcName12" class="metro-slot-name">Default 13</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="12">+WAV</button>
-                  <button class="guard" data-vc-test="12">TEST</button>
-                  <button class="guard" data-vc-clr="12">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 14</span><span id="vcStatus13" class="dim-txt">SYNTH</span></div>
-                <div id="vcName13" class="metro-slot-name">Default 14</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="13">+WAV</button>
-                  <button class="guard" data-vc-test="13">TEST</button>
-                  <button class="guard" data-vc-clr="13">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 15</span><span id="vcStatus14" class="dim-txt">SYNTH</span></div>
-                <div id="vcName14" class="metro-slot-name">Default 15</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="14">+WAV</button>
-                  <button class="guard" data-vc-test="14">TEST</button>
-                  <button class="guard" data-vc-clr="14">CLR</button>
-                </div>
-              </div>
-              <div class="metro-slot">
-                <div class="metro-slot-top"><span>COUNT 16</span><span id="vcStatus15" class="dim-txt">SYNTH</span></div>
-                <div id="vcName15" class="metro-slot-name">Default 16</div>
-                <div class="metro-slot-btns">
-                  <button class="guard" data-vc-load="15">+WAV</button>
-                  <button class="guard" data-vc-test="15">TEST</button>
-                  <button class="guard" data-vc-clr="15">CLR</button>
                 </div>
               </div>
             </div>
@@ -1842,6 +1729,6 @@ OFF</button>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.2.18" defer></script>
+  <script src="./js/app.js?v=1.2.19" defer></script>
 </body>
 </html>
