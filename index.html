@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.2.20" />
+  <link rel="stylesheet" href="./style.css?v=1.2.21" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -59,7 +59,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.2.20</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.2.21</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -1009,8 +1009,10 @@ OFF</button>
               </div>
             </div>
             <div class="dim-txt" style="font-size:0.74rem;line-height:1.55;">
-              1) เชื่อมต่อฟุตสวิต Bluetooth ที่ <strong>การตั้งค่า (Settings) → Bluetooth</strong> ของ iPad ก่อน · 2) เลือกปุ่มที่ต้องการ · 3) กด <strong>LEARN</strong> · 4) เหยียบสวิตที่ต้องการ — ระบบจะจำสัญญาณและใช้ได้ทันที (รองรับทั้งสวิตแบบคีย์บอร์ด เช่น AirTurn/PageFlip และแบบ MIDI เช่น iRig)<br>ปุ่ม <strong>▶ METRO</strong> รองรับสองจังหวะ: <strong>แตะสั้น ๆ</strong> = เล่น/หยุด หรือไปความเร็วถัดไป · <strong>เหยียบค้างไว้</strong> = หยุดเมโทรนอมทันที
+              1) เชื่อมต่อฟุตสวิต Bluetooth ที่ <strong>การตั้งค่า (Settings) → Bluetooth</strong> ของ iPad ก่อน · 2) เลือกปุ่มที่ต้องการ · 3) กด <strong>LEARN</strong> · 4) เหยียบสวิตที่ต้องการ — ระบบจะจำสัญญาณและใช้ได้ทันที (รองรับทั้งสวิตแบบคีย์บอร์ด เช่น AirTurn/PageFlip และแบบ MIDI เช่น iRig)<br>⚠️ บน iPad ให้ใช้สวิตแบบคีย์บอร์ด/HID (AirTurn, PageFlip ฯลฯ) — Safari บน iPad ไม่รองรับ Web MIDI (สวิตแบบ MIDI จะใช้ไม่ได้บน iPad)<br>ปุ่ม <strong>▶ METRO</strong> รองรับสองจังหวะ: <strong>แตะสั้น ๆ</strong> = เล่น/หยุด หรือไปความเร็วถัดไป · <strong>เหยียบค้างไว้</strong> = หยุดเมโทรนอมทันที
             </div>
+            <!-- iPad/iOS ส่ง key event จากคีย์บอร์ด/ฟุตสวิตให้หน้าเว็บต่อเมื่อมี element ที่ focus — ช่องล่องหนนี้ใช้รับคีย์ -->
+            <input id="footswitchKeyCatcher" inputmode="none" enterkeyhint="done" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true" tabindex="-1" style="position:fixed;left:0;top:0;width:1px;height:1px;padding:0;border:0;margin:0;opacity:0;pointer-events:none;" />
             <div id="footswitchActionList" class="footswitch-list" style="margin-top:8px;"></div>
           </div>
         </div>
@@ -1729,6 +1731,6 @@ OFF</button>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.2.20" defer></script>
+  <script src="./js/app.js?v=1.2.21" defer></script>
 </body>
 </html>

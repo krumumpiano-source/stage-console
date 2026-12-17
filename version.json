@@ -1,9 +1,21 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.20",
+  "version": "1.2.21",
   "releaseDate": "2026-12-17",
-  "summary": "STAGE CONSOLE 1.2.20 — เสียงนับ 1-2-3-4 ชุดเดิม + Bluetooth foot switch",
+  "summary": "STAGE CONSOLE 1.2.21 — แก้ฟุตสวิต LEARN บน iPad (โฟกัสตัวรับคีย์ล่องหน)",
   "changelog": [
+    {
+      "version": "1.2.21",
+      "date": "2026-12-17",
+      "title": "แก้ LEARN ฟุตสวิตบน iPad ไม่รับสัญญาณ",
+      "fixed": [
+        "iPad/iOS ส่ง key event จากคีย์บอร์ด/ฟุตสวิตเฉพาะเมื่อมี element ที่ focus — เพิ่มช่องรับคีย์ล่องหน (inputmode=none) ที่โฟกัสอัตโนมัติเมื่อกด LEARN/เข้าแท็บ FOOT SWITCH/หลังการแตะ",
+        "คง focus ตัวรับคีย์ไว้ระหว่างเล่น (ไม่แย่ง focus จากช่องกรอกข้อความจริง) เพื่อให้เหยียบสวิตใช้ได้ทุกหน้า"
+      ],
+      "notes": [
+        "Safari บน iPad ไม่รองรับ Web MIDI — ต้องใช้สวิตแบบคีย์บอร์ด/HID (AirTurn, PageFlip ฯลฯ) ไม่ใช่ MIDI"
+      ]
+    },
     {
       "version": "1.2.20",
       "date": "2026-12-17",

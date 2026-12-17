@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.20';
+    const APP_VERSION = '1.2.21';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
@@ -49,6 +49,10 @@
           });
           if (target === 'mpc' && typeof syncSetupMpcPadSelect === 'function') {
             syncSetupMpcPadSelect();
+          }
+          if (target === 'footswitch') {
+            const _kc = document.getElementById('footswitchKeyCatcher');
+            try { if (_kc) _kc.focus({ preventScroll: true }); } catch (_) { try { if (_kc) _kc.focus(); } catch (__) {} }
           }
         });
       });
@@ -16735,6 +16739,7 @@
     if (learnTarget === id) { learnTarget = null; render(); return; }
     learnTarget = id;
     render();
+    focusKeyCatcher(); // iPad/iOS: ต้องมี element ที่ focus ถึงจะได้ key event จากฟุตสวิต
     if (typeof notify === 'function') notify('โหมด LEARN: เหยียบฟุตสวิตที่ต้องการเชื่อมต่อ…', 3200);
   }
 
@@ -16751,8 +16756,37 @@
   }
 
   function isEditableTarget(e) {
+    if (e.target && e.target.id === 'footswitchKeyCatcher') return false;
     const tag = (e.target && e.target.tagName || '').toUpperCase();
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+  }
+
+  // ---- iPad/iOS keyboard-focus catcher ----
+  // Safari บน iPad ส่ง key event จากคีย์บอร์ด/HID footswitch เฉพาะเมื่อมี element ที่ focus อยู่
+  // (ถ้าไม่มี element focus จะไม่มี keydown/keyup เลย). จึงคงช่องล่องหนนี้ให้ focus ไว้เสมอ
+  const keyCatcher = document.getElementById('footswitchKeyCatcher');
+  function focusKeyCatcher() {
+    if (!keyCatcher) return;
+    if (document.activeElement === keyCatcher) return;
+    try { keyCatcher.focus({ preventScroll: true }); } catch (_) { try { keyCatcher.focus(); } catch (__) {} }
+  }
+  if (keyCatcher) {
+    keyCatcher.addEventListener('input', () => { keyCatcher.value = ''; });
+    keyCatcher.addEventListener('keydown', (e) => { keyCatcher.value = ''; try { e.preventDefault(); } catch (_) {} });
+    // คง focus หลังการแตะ เพื่อให้เหยียบสวิตใช้ได้ทุกหน้า — แต่ไม่แย่ง focus จากช่องกรอกข้อความจริง
+    window.addEventListener('pointerup', (e) => {
+      if (!learnTarget && Object.keys(mappings).length === 0) return;
+      const t = e.target;
+      let field = null;
+      try { field = (t && t.closest) ? t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') : null; } catch (_) {}
+      if (field && field !== keyCatcher) return;
+      const ae = document.activeElement;
+      if (ae && ae !== keyCatcher) {
+        const tag = (ae.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ae.isContentEditable) return;
+      }
+      focusKeyCatcher();
+    }, false);
   }
 
   // คอนโทรลคีย์บอร์ด (รวมทั้งฟุตสวิตแบบคีย์บอร์ด) — capture phase เพื่อกันชนกับชอร์ตคัตเดิม
