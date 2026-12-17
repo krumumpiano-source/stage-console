@@ -1,18 +1,20 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.12';
+    const APP_VERSION = '1.2.15';
     window.__scAppBooted = true;
 
-    // Per-kit metronome loudness trim (dB) calibrated so kits at 0.0 dB match a -6 dBFS DATA CLICK track
+    // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
+    // DATA CLICK reference (effective = sample peak + METRO_CLICK_TRIM(-5.0) + kit trim).
+    // Kits 6-8 were a further 1.4-3.4 dB under the reference and were realigned in v1.2.15.
     const METRO_KIT_TRIM_DB = {
       1: 1.5,
       2: 1.0,
       3: 0.5,
       4: 0.5,
       5: 0.5,
-      6: -3.0,
-      7: -1.0,
-      8: -1.5,
+      6: 0.4,
+      7: 0.4,
+      8: 0.1,
       9: 0.5,
       10: 0.0,
       11: 0.0,
@@ -154,6 +156,10 @@
       return [];
     }
     function scApplySfxInternalToneEq() {}
+    // Percussion bus headroom trim (dB). Single source of truth: used by the bus stage AND by the
+    // audition/preview path, so an audition can never be louder than the groove itself.
+    const PERC_BUS_TRIM_DB = -3.5;
+    const PERC_BUS_TRIM = Math.pow(10, PERC_BUS_TRIM_DB / 20);
     // Pure-Gain Bus Stage (v1.2.0): zero BiquadFilter / DynamicsCompressor DSP on iPadOS WebKit.
     // Each bus connects directly: fader GainNode (g) -> post-fader Mute/Solo GainNode (out) -> sum bus (end).
     function scEqCreateBus(key, gL, gR, endL, endR) {
@@ -173,8 +179,8 @@
         out.channelCount = 1;
         out.channelCountMode = 'explicit';
         out.channelInterpretation = 'speakers';
-        // Give perc bus -3.5 dB internal headroom trim so stacked drums/cymbals stay well below 0 dBFS on iPadOS
-        const busTrim = (key === 'perc') ? Math.pow(10, -3.5 / 20) : 1;
+        // Give perc bus its internal headroom trim so stacked drums/cymbals stay well below 0 dBFS on iPadOS
+        const busTrim = (key === 'perc') ? PERC_BUS_TRIM : 1;
         out.gain.value = busTrim;
         g.connect(out);
         out.connect(end);
@@ -1720,6 +1726,8 @@
         if (percPreviewGainL && percPreviewGainR) {
           let lvl = Math.max(Number(state.percGainL) || 0, Number(state.percGainR) || 0);
           if (!(lvl > 0.1)) lvl = 0.85;
+          // audition bus bypasses the perc bus stage, so apply the same headroom trim here
+          lvl *= PERC_BUS_TRIM;
           const now = audioCtx.currentTime;
           percPreviewGainL.gain.setTargetAtTime(lvl, now, 0.004);
           percPreviewGainR.gain.setTargetAtTime(lvl, now, 0.004);
@@ -2855,6 +2863,8 @@
       percGainR: 0.0,
       autoMutePercOnData: true,
       currentSongId: null,
+      deckLoadingSongId: null,
+      deckAutoAdvanced: false,
       currentSongTitle: '',
       currentFileName: '',
       currentAudioArrayBuffer: null,
@@ -3411,6 +3421,59 @@
       return { left, right };
     }
 
+    // ===== ANALYSIS CACHE =====
+    // Click detection + waveform peaks are expensive and deterministic. Compute once at import /
+    // first load, then reuse from IndexedDB so later loads are instant (no main-thread analysis).
+    const ANALYSIS_VERSION = 1;
+
+    function buildSongAnalysis(clickSync, peaks) {
+      if (!clickSync || !peaks) return null;
+      const cs = clickSync || {};
+      return {
+        v: ANALYSIS_VERSION,
+        clickChannel: state.clickChannel,
+        clickSync: {
+          found: !!cs.found,
+          clicks: Array.isArray(cs.clicks) ? cs.clicks.slice(0, 4000) : [],
+          intervalSec: Number(cs.intervalSec) || 0,
+          bpm: Number(cs.bpm) || 0
+        },
+        waveformPeaks: {
+          left: Array.from(peaks.left || []),
+          right: Array.from(peaks.right || [])
+        }
+      };
+    }
+
+    function readSongAnalysis(song) {
+      const a = song && song.analysis;
+      if (!a || a.v !== ANALYSIS_VERSION) return null;
+      if (a.clickChannel !== state.clickChannel) return null;
+      if (!a.waveformPeaks || !Array.isArray(a.waveformPeaks.left)) return null;
+      return {
+        clickSync: a.clickSync || { found: false, clicks: [], intervalSec: 0, bpm: 0 },
+        peaks: {
+          left: Float32Array.from(a.waveformPeaks.left),
+          right: Float32Array.from(a.waveformPeaks.right || a.waveformPeaks.left)
+        }
+      };
+    }
+
+    // Bar grid shared by the waveform ruler and the "bars left" readout.
+    function getWaveformBarGrid() {
+      const { startSec, endSec } = getEffectiveTrimBounds();
+      const sync = state.detectedClickSync;
+      const unitScale = state.beatUnit === 8 ? 0.5 : (state.beatUnit === 2 ? 2 : (state.beatUnit === 16 ? 0.25 : 1));
+      let barStart = startSec;
+      let barDur = (60 / Math.max(30, state.songBpm || 120)) * unitScale * state.beatsPerBar;
+      if (sync && sync.found && sync.intervalSec > 0.05 && Array.isArray(sync.clicks) && sync.clicks.length) {
+        const first = sync.clicks.find((c) => c >= startSec - 0.03);
+        if (first != null) barStart = first;
+        barDur = sync.intervalSec * unitScale * state.beatsPerBar;
+      }
+      return { startSec, endSec, barStart, barDur: Math.max(0.1, barDur) };
+    }
+
     function drawWaveformCanvas() {
       const canvas = document.getElementById('waveformCanvas');
       if (!canvas) return;
@@ -3490,6 +3553,33 @@
       ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
       if (inX > 0) ctx.fillRect(0, 0, inX, h);
       if (outX < w) ctx.fillRect(outX, 0, w - outX, h);
+
+      // Bar ruler (djay-style grid): thin line per bar, brighter every 4 bars, number every 4.
+      const barGrid = getWaveformBarGrid();
+      if (barGrid.barDur > 0.15) {
+        ctx.save();
+        let barNo = 1;
+        for (let t = barGrid.barStart; t <= barGrid.endSec + 0.001; t += barGrid.barDur, barNo++) {
+          if (t < barGrid.startSec - 0.02) continue;
+          const x = (t / dur) * w;
+          if (x < 0 || x > w) continue;
+          const major = ((barNo - 1) % 4 === 0);
+          ctx.strokeStyle = major ? 'rgba(255,255,255,0.30)' : 'rgba(255,255,255,0.12)';
+          ctx.lineWidth = (major ? 1.2 : 0.8) * dpr;
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+          ctx.stroke();
+          if (major && x > 16 * dpr && x < w - 24 * dpr) {
+            ctx.fillStyle = 'rgba(255,255,255,0.55)';
+            ctx.font = `bold ${7.5 * dpr}px system-ui, sans-serif`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(String(barNo), x + 2 * dpr, 2 * dpr);
+          }
+        }
+        ctx.restore();
+      }
 
       // L / R lane labels
       ctx.font = `bold ${9 * dpr}px system-ui, sans-serif`;
@@ -3623,10 +3713,12 @@
       const trimInEl = document.getElementById('trimInVal');
       const trimOutEl = document.getElementById('trimOutVal');
 
+      const remainBarsEl = document.getElementById('remainBarsLabel');
       if (!state.dataBuffer) {
         elapsedTimeLabel.textContent = 'ELAPSED 00:00.0';
         remainTimeLabel.textContent = '-00:00.0';
         remainTimeLabel.classList.remove('is-warn', 'is-urgent');
+        if (remainBarsEl) remainBarsEl.textContent = '—';
         if (trimInEl) trimInEl.textContent = '00:00.0';
         if (trimOutEl) trimOutEl.textContent = '00:00.0';
         drawWaveformCanvas();
@@ -3645,6 +3737,12 @@
       remainTimeLabel.textContent = `-${formatClockTime(remaining)}`;
       remainTimeLabel.classList.toggle('is-urgent', state.isDataPlaying && remaining <= 10);
       remainTimeLabel.classList.toggle('is-warn', state.isDataPlaying && remaining > 10 && remaining <= 30);
+      if (remainBarsEl) {
+        const bg = getWaveformBarGrid();
+        const curFileSec = getCurrentDataFileSec();
+        const barsLeft = Math.max(0, Math.ceil((bg.endSec - curFileSec) / bg.barDur));
+        remainBarsEl.textContent = `${barsLeft} ห้อง`;
+      }
       if (trimInEl) trimInEl.textContent = formatClockTime(startSec);
       if (trimOutEl) trimOutEl.textContent = formatClockTime(endSec);
       drawWaveformCanvas();
@@ -3845,8 +3943,9 @@
         percGainNodeR.connect(limiterR);
         percPreviewGainL = makeMonoGain();
         percPreviewGainR = makeMonoGain();
-        percPreviewGainL.gain.value = 1;
-        percPreviewGainR.gain.value = 1;
+        // Same headroom trim as the perc bus (audition must match the groove, not sit 3.5 dB hotter)
+        percPreviewGainL.gain.value = PERC_BUS_TRIM;
+        percPreviewGainR.gain.value = PERC_BUS_TRIM;
         percPreviewGainL.connect(limiterL);
         percPreviewGainR.connect(limiterR);
         dataGainNodeL = makeMonoGain();
@@ -4041,7 +4140,9 @@
     // Bundled click samples peak near -1.5 to -0.9 dBFS, so -5.0 dB aligns kits at 0.0 dB in
     // METRO_KIT_TRIM_DB to match a -6 dBFS normalized DATA CLICK track.
     const METRO_CLICK_TRIM = Math.pow(10, -5.0 / 20); // ≈ -5.0 dB base trim (per-kit fine-tune in METRO_KIT_TRIM_DB)
-    const SFX_PA_TRIM_DB = -1.5;    // Internal headroom trim for PA/DATA MPC pads (prevents clipping over -14 LUFS DATA)
+    // PA/DATA MPC pads land on a -20 LUFS / -6 dBTP music bed, so a pad at 100% must peak at -6 dBFS:
+    // bundled pad samples peak near -2.5 dBFS -> -3.5 dB brings them to -6.0 (same number as the bed).
+    const SFX_PA_TRIM_DB = -3.5;
     const SFX_CLICK_TRIM_DB = -4.0; // Internal headroom trim for CLICK/Voice Cue MPC pads (prevents click-bus clipping)
 
     function applyClickGains(atTime = null) {
@@ -5403,7 +5504,15 @@
       const queueEntry = (setlistIdx >= 0 && state.setlistItems && state.setlistItems[setlistIdx]) ? state.setlistItems[setlistIdx] : null;
       await initAudioGraph();
       const decoded = await decodeAudio(audioCtx, song.audioData.slice(0));
-      const detected = analyzeRightChannelClicks(decoded);
+      const cachedAnalysis = readSongAnalysis(song);
+      const detected = cachedAnalysis ? cachedAnalysis.clickSync : analyzeRightChannelClicks(decoded);
+      const peaks = cachedAnalysis ? cachedAnalysis.peaks : computeWaveformPeaks(decoded);
+      if (!cachedAnalysis) {
+        try {
+          song.analysis = buildSongAnalysis(detected, peaks);
+          setTimeout(() => { saveSongRecordToDB(song).catch(() => {}); }, 1500);
+        } catch (_) {}
+      }
       const songBpm = detected.found ? detected.bpm : (song.songBpm || 120);
       const savedFileTrim = song.fileName ? await loadSettingFromDB(`trim_by_file::${song.fileName}`) : null;
       const needAutoTrim = (song.trimStartSec == null && savedFileTrim?.trimStartSec == null) || (song.trimEndSec == null && savedFileTrim?.trimEndSec == null);
@@ -5417,7 +5526,7 @@
         fileName: song.fileName || song.title,
         audioData: song.audioData,
         buffer: decoded,
-        waveformPeaks: computeWaveformPeaks(decoded),
+        waveformPeaks: peaks,
         detectedClickSync: detected,
         songBpm,
         downbeatOffsetSec: trimStartSec,
@@ -5461,6 +5570,14 @@
 
     function switchToPreloadedSongAt(scheduledTime, preloaded) {
       if (!preloaded || !preloaded.buffer) return;
+      // The queue may have been reordered/edited since this buffer was preloaded. Never start a
+      // speculative buffer that no longer matches the entry it was prepared for.
+      const preloadEntry = (preloaded.setlistIdx >= 0 && state.setlistItems[preloaded.setlistIdx]) ? state.setlistItems[preloaded.setlistIdx] : null;
+      if (!preloadEntry || preloadEntry.songId !== preloaded.songId) {
+        state.preloadedNextSong = null;
+        preloadNextAutoSong();
+        return;
+      }
       if (state.dataSourceNode) {
         try { state.dataSourceNode.stop(scheduledTime); } catch (_) {}
         state.retiringDataSrc = state.dataSourceNode;
@@ -5543,6 +5660,7 @@
     }
 
     function advanceDeckAfterSongEnd(finishedIdx) {
+      state.deckAutoAdvanced = false;
       clearFinishedDataDeck();
       const nextIdx = (finishedIdx >= 0 && finishedIdx + 1 < state.setlistItems.length) ? (finishedIdx + 1) : -1;
       if (nextIdx >= 0) {
@@ -5550,8 +5668,10 @@
         if (nextEntry && nextEntry.songId) {
           recallSongById(nextEntry.songId, nextIdx, false, true).then((ok) => {
             if (ok) {
+              state.deckAutoAdvanced = true;
               updateDataProgressMeter();
               renderLiveQueuePanel();
+              updateToggleButton();
             }
           }).catch(() => {});
         }
@@ -6704,10 +6824,18 @@
       return beatIndex % 4;
     }
 
+    // The 1-2-3-4 count must sit at the same level as the click it leads into, so it rides the
+    // same per-kit trim as the metronome (a custom click sample uses the 0.0 dB reference).
+    function getMetroKitTrim() {
+      const custom = Boolean(metroSampleSlots.beat && metroSampleSlots.beat.buffer);
+      const key = custom ? null : (state.metroSoundKit || 'synth');
+      return Math.pow(10, (METRO_KIT_TRIM_DB[key] ?? 0) / 20);
+    }
+
     function triggerVoiceCountBeat(beatIndex, time) {
       if (!audioCtx || state.isDataPlaying) return;
       const safeTime = Math.max(audioCtx.currentTime, Number.isFinite(time) ? time : audioCtx.currentTime);
-      const vcVol = Math.max(0, state.voiceCountVol ?? 1.0);
+      const vcVol = Math.max(0, state.voiceCountVol ?? 1.0) * getMetroKitTrim();
       const slot = voiceCountSlots[beatIndex];
       if (slot && slot.buffer) {
         const src = audioCtx.createBufferSource();
@@ -8176,7 +8304,8 @@
             trimEndSec,
             pitchSemitones: 0,
             dataGainL: 1.0,
-            dataGainR: 1.0
+            dataGainR: 1.0,
+            analysis: buildSongAnalysis(detected, computeWaveformPeaks(decoded))
           });
 
           const order = state.setlistItems.length;
@@ -8207,6 +8336,8 @@
       } else {
         renderSetlistQueueList();
       }
+      // New files are now in IndexedDB: refresh the offline-library counter and the picker list.
+      refreshOfflineSongCountButton();
     }
 
     document.getElementById('quickAddQueueInput').addEventListener('change', (e) => importFilesIntoQueue(e.target.files, false));
@@ -9103,8 +9234,30 @@
     }
 
     let recallToken = 0;
+    let deckLoadSeq = 0;
+    // Thin wrapper: marks the deck as LOADING for the whole decode/analyse phase so the PLAY
+    // button can never start the previous song while the new one is still being prepared.
     async function recallSongById(songId, setlistIdx = -1, autoArmNextBar = false, deferBpmIfRunning = false) {
+      const loadToken = ++deckLoadSeq;
+      state.deckLoadingSongId = songId;
+      updateToggleButton();
+      try {
+        return await recallSongByIdImpl(songId, setlistIdx, autoArmNextBar, deferBpmIfRunning);
+      } finally {
+        if (loadToken === deckLoadSeq) {
+          state.deckLoadingSongId = null;
+          updateToggleButton();
+        }
+      }
+    }
+
+    async function recallSongByIdImpl(songId, setlistIdx = -1, autoArmNextBar = false, deferBpmIfRunning = false) {
       const myToken = ++recallToken;
+      stopDeckPreview();
+      state.deckAutoAdvanced = false;
+      // Capture the queue entry by ID (not by index): the queue can be reordered/edited
+      // while the file is decoding, and an index captured now may point at another song later.
+      const requestedQueueId = (setlistIdx >= 0 && state.setlistItems[setlistIdx]) ? state.setlistItems[setlistIdx].queueId : null;
       const song = await getSongByIdFromDB(songId);
       if (myToken !== recallToken) return false;
       if (!song) return false;
@@ -9128,10 +9281,25 @@
         return false;
       }
       if (myToken !== recallToken) return false;
-      state.detectedClickSync = analyzeRightChannelClicks(decoded);
-      state.waveformPeaks = computeWaveformPeaks(decoded);
+      const cachedAnalysis = readSongAnalysis(song);
+      if (cachedAnalysis) {
+        state.detectedClickSync = cachedAnalysis.clickSync;
+        state.waveformPeaks = cachedAnalysis.peaks;
+      } else {
+        state.detectedClickSync = analyzeRightChannelClicks(decoded);
+        state.waveformPeaks = computeWaveformPeaks(decoded);
+        try {
+          song.analysis = buildSongAnalysis(state.detectedClickSync, state.waveformPeaks);
+          // Persist in the background: never delay the first play with a large blob rewrite.
+          setTimeout(() => { saveSongRecordToDB(song).catch(() => {}); }, 1500);
+        } catch (_) {}
+      }
       const savedFileTrim = song.fileName ? await loadSettingFromDB(`trim_by_file::${song.fileName}`) : null;
       if (myToken !== recallToken) return false;
+      if (requestedQueueId) {
+        const idxNow = state.setlistItems.findIndex((i) => i.queueId === requestedQueueId);
+        if (idxNow >= 0) setlistIdx = idxNow;
+      }
       state.currentSongId = song.id; state.currentAudioArrayBuffer = song.audioData.slice(0);
       state.dataBuffer = decoded; state.currentSongTitle = song.title; state.currentFileName = song.fileName || song.title;
       state.activeSetlistIndex = setlistIdx;
@@ -9300,6 +9468,46 @@
       if (!skipRerender) renderSetlistQueueList();
     }
 
+    // Press-and-hold on a stepper VALUE, then slide up/down to change it (stage-friendly:
+    // no repeated tapping). A plain tap still runs onTap() (e.g. reset to ORIG).
+    function attachStepperScrub(btn, opts) {
+      let startY = 0, startVal = 0, active = false, moved = false, suppressClick = false;
+      const pxPerStep = Math.max(6, Number(opts.pxPerStep) || 12);
+      btn.style.touchAction = 'none';
+      btn.addEventListener('pointerdown', (e) => {
+        if (btn.disabled) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        active = true; moved = false; suppressClick = false;
+        startY = e.clientY;
+        startVal = Number(opts.get()) || 0;
+        btn.classList.add('is-scrubbing');
+        try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+        e.preventDefault();
+      });
+      btn.addEventListener('pointermove', (e) => {
+        if (!active) return;
+        const dy = startY - e.clientY;
+        if (!moved && Math.abs(dy) < 4) return;
+        moved = true;
+        const steps = Math.trunc(dy / pxPerStep);
+        opts.set(startVal + steps * (Number(opts.step) || 1));
+        suppressClick = true;
+        e.preventDefault();
+      });
+      const finish = (e) => {
+        if (!active) return;
+        active = false;
+        btn.classList.remove('is-scrubbing');
+        try { btn.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (!moved && !suppressClick) opts.onTap?.();
+      };
+      btn.addEventListener('pointerup', finish);
+      btn.addEventListener('pointercancel', finish);
+      btn.addEventListener('click', (e) => {
+        if (suppressClick) { e.preventDefault(); e.stopPropagation(); suppressClick = false; }
+      });
+    }
+
     function renderLiveQueuePanel() {
       const el = document.getElementById('liveQueueList');
       if (!el) return;
@@ -9464,7 +9672,7 @@
         const keyValBtn = document.createElement('button');
         keyValBtn.type = 'button';
         keyValBtn.className = 'q-step-val guard';
-        keyValBtn.title = 'แตะเพื่อรีเซ็ตคีย์กลับ 0 (ORIG)';
+        keyValBtn.title = 'จิ้มค้างแล้วลากขึ้น/ลงเพื่อปรับคีย์ · แตะเพื่อรีเซ็ต 0 (ORIG)';
         const keyIncBtn = document.createElement('button');
         keyIncBtn.type = 'button';
         keyIncBtn.className = 'q-step-btn guard';
@@ -9479,23 +9687,18 @@
           keyDecBtn.disabled = st <= -12;
           keyIncBtn.disabled = st >= 12;
         };
-        const stepKey = (delta) => {
-          const cur = Math.round(Number(entry.pitchSemitones) || 0);
-          const next = Math.max(-12, Math.min(12, cur + delta));
-          if (next === cur) return;
-          entry.pitchSemitones = next;
+        const setKey = (next) => {
+          const clamped = Math.max(-12, Math.min(12, Math.round(Number(next) || 0)));
+          if (clamped === Math.round(Number(entry.pitchSemitones) || 0)) return;
+          entry.pitchSemitones = clamped;
           syncKeyStepperUI();
           persistQueueEntryPerf(entry, true);
         };
-        keyDecBtn.addEventListener('click', (e) => { _stopBubble(e); stepKey(-1); });
-        keyIncBtn.addEventListener('click', (e) => { _stopBubble(e); stepKey(1); });
-        keyValBtn.addEventListener('click', (e) => {
-          _stopBubble(e);
-          if ((Number(entry.pitchSemitones) || 0) !== 0) {
-            entry.pitchSemitones = 0;
-            syncKeyStepperUI();
-            persistQueueEntryPerf(entry, true);
-          }
+        const stepKey = (delta) => setKey((Number(entry.pitchSemitones) || 0) + delta);
+        attachStepperScrub(keyValBtn, {
+          get: () => Math.round(Number(entry.pitchSemitones) || 0),
+          set: setKey,
+          onTap: () => { if ((Number(entry.pitchSemitones) || 0) !== 0) setKey(0); }
         });
         syncKeyStepperUI();
         keyStepper.append(keyDecBtn, keyValBtn, keyIncBtn);
@@ -9513,7 +9716,7 @@
         const bpmValBtn = document.createElement('button');
         bpmValBtn.type = 'button';
         bpmValBtn.className = 'q-step-val guard';
-        bpmValBtn.title = `แตะเพื่อรีเซ็ตความเร็วกลับ ${nativeBpm} BPM (ORIG)`;
+        bpmValBtn.title = `จิ้มค้างแล้วลากขึ้น/ลงเพื่อปรับความเร็ว · แตะเพื่อรีเซ็ต ${nativeBpm} BPM (ORIG)`;
         const bpmIncBtn = document.createElement('button');
         bpmIncBtn.type = 'button';
         bpmIncBtn.className = 'q-step-btn guard';
@@ -9532,15 +9735,15 @@
           bpmDecBtn.disabled = cur <= loBpm;
           bpmIncBtn.disabled = cur >= hiBpm;
         };
-        const stepBpm = (delta) => {
-          const cur = getEntryBpm();
-          const next = Math.max(loBpm, Math.min(hiBpm, cur + delta));
-          if (next === cur) return;
-          entry.speedBpm = next === nativeBpm ? null : next;
+        const setEntryBpm = (next) => {
+          const clamped = Math.max(loBpm, Math.min(hiBpm, Math.round(Number(next) || 0)));
+          if (clamped === getEntryBpm()) return;
+          entry.speedBpm = clamped === nativeBpm ? null : clamped;
           syncBpmStepperUI();
           persistQueueEntryPerf(entry, true);
         };
-        const attachHoldRepeat = (btn, delta) => {
+        const stepBpm = (delta) => setEntryBpm(getEntryBpm() + delta);
+        const attachHoldRepeat = (btn, delta, stepFn = stepBpm) => {
           let holdTimeout = null;
           let holdInterval = null;
           let didRepeat = false;
@@ -9556,26 +9759,25 @@
             clearHold();
             holdTimeout = setTimeout(() => {
               didRepeat = true;
-              stepBpm(delta);
-              holdInterval = setInterval(() => stepBpm(delta), 85);
+              stepFn(delta);
+              holdInterval = setInterval(() => stepFn(delta), 85);
             }, 340);
           });
           ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => btn.addEventListener(ev, clearHold));
           btn.addEventListener('click', (e) => {
             _stopBubble(e);
-            if (!didRepeat) stepBpm(delta);
+            if (!didRepeat) stepFn(delta);
             didRepeat = false;
           });
         };
-        attachHoldRepeat(bpmDecBtn, -1);
-        attachHoldRepeat(bpmIncBtn, 1);
-        bpmValBtn.addEventListener('click', (e) => {
-          _stopBubble(e);
-          if (getEntryBpm() !== nativeBpm) {
-            entry.speedBpm = null;
-            syncBpmStepperUI();
-            persistQueueEntryPerf(entry, true);
-          }
+        attachHoldRepeat(keyDecBtn, -1, stepKey);
+        attachHoldRepeat(keyIncBtn, 1, stepKey);
+        attachHoldRepeat(bpmDecBtn, -1, stepBpm);
+        attachHoldRepeat(bpmIncBtn, 1, stepBpm);
+        attachStepperScrub(bpmValBtn, {
+          get: getEntryBpm,
+          set: setEntryBpm,
+          onTap: () => { if (getEntryBpm() !== nativeBpm) setEntryBpm(nativeBpm); }
         });
         syncBpmStepperUI();
         bpmStepper.append(bpmDecBtn, bpmValBtn, bpmIncBtn);
@@ -11474,12 +11676,25 @@
         toggleBtn.classList.add('running', 'btn-stop');
       }
 
+      const deckReadyBadgeEl = document.getElementById('deckReadyBadge');
+      if (deckReadyBadgeEl) {
+        deckReadyBadgeEl.style.display = (!state.isDataPlaying && state.deckAutoAdvanced && state.dataBuffer) ? '' : 'none';
+      }
       const playDataBtnEl = document.getElementById('playDataBtn');
       if (playDataBtnEl) {
-        playDataBtnEl.textContent = state.isDataPlaying ? '❚❚ PAUSE DATA' : '▶ PLAY DATA';
-        playDataBtnEl.classList.toggle('running', state.isDataPlaying);
-        playDataBtnEl.classList.toggle('btn-stop', state.isDataPlaying);
-        playDataBtnEl.classList.toggle('btn-go', !state.isDataPlaying);
+        if (state.deckLoadingSongId) {
+          // A song is still being decoded/analysed: never let PLAY launch the PREVIOUS buffer.
+          playDataBtnEl.textContent = '⏳ LOADING…';
+          playDataBtnEl.classList.remove('running', 'btn-stop');
+          playDataBtnEl.classList.add('btn-go');
+          playDataBtnEl.disabled = true;
+        } else {
+          playDataBtnEl.disabled = false;
+          playDataBtnEl.textContent = state.isDataPlaying ? '❚❚ PAUSE DATA' : (state.deckAutoAdvanced ? '▶ เริ่มเพลงถัดไป' : '▶ PLAY DATA');
+          playDataBtnEl.classList.toggle('running', state.isDataPlaying);
+          playDataBtnEl.classList.toggle('btn-stop', state.isDataPlaying);
+          playDataBtnEl.classList.toggle('btn-go', !state.isDataPlaying);
+        }
       }
       if (typeof syncVerticalBpmFaderUI === 'function') syncVerticalBpmFaderUI();
     }
@@ -11701,7 +11916,9 @@
       try { ensureBundledSamplesLoaded().catch(() => {}); } catch (_) {}
     });
     document.getElementById('playDataBtn').addEventListener('click', async () => {
+      if (state.deckLoadingSongId) return;
       if (!state.dataBuffer) return notify('กรุณาโหลดเพลงดาต้าก่อนครับ');
+      state.deckAutoAdvanced = false;
       await initAudioGraph();
       await ensureAudioRunning();
       // Single Play/Pause toggle (djay Pro style): tap while playing to pause in-place
@@ -11732,6 +11949,7 @@
 
     // djay Pro CUE button: stop (if playing) and jump cleanly to Trim-In (มาร์คตัดหัวเพลง)
     document.getElementById('cueTrimStartBtn')?.addEventListener('click', () => {
+      if (state.deckLoadingSongId) return notify('กำลังโหลดเพลงใหม่ — รอสักครู่');
       if (!state.dataBuffer) return notify('กรุณาโหลดเพลงดาต้าก่อนครับ');
       if (state.isDataPlaying) {
         stopMasterClock();
@@ -13724,6 +13942,107 @@
     // ===== OFFLINE SONG PICKER MODAL (FRONT PAGE QUEUE) =====
     let cachedOfflineSongsSnapshot = [];
 
+    // ===== LIBRARY PREVIEW (mono, CLICK side only) =====
+    // Plays music+click summed to mono through the click output only, so the operator can check
+    // the track in their in-ear monitor without anything going to the PA.
+    let deckPreviewSrc = null;
+    let deckPreviewGain = null;
+    let deckPreviewSongId = null;
+    let deckPreviewLoadingId = null;
+    let deckPreviewTimer = null;
+    let deckPreviewCache = { id: null, buf: null };
+
+    function stopDeckPreview() {
+      if (deckPreviewTimer) { clearTimeout(deckPreviewTimer); deckPreviewTimer = null; }
+      const src = deckPreviewSrc;
+      const gain = deckPreviewGain;
+      deckPreviewSrc = null;
+      deckPreviewGain = null;
+      deckPreviewSongId = null;
+      deckPreviewLoadingId = null;
+      if (src) {
+        try { src.onended = null; } catch (_) {}
+        try { src.stop(); } catch (_) {}
+        try { src.disconnect(); } catch (_) {}
+      }
+      if (gain) { try { gain.disconnect(); } catch (_) {} }
+    }
+
+    function clearDeckPreviewCache() {
+      stopDeckPreview();
+      deckPreviewCache = { id: null, buf: null };
+    }
+
+    async function toggleDeckPreview(song) {
+      if (!song || !song.id) return;
+      if (deckPreviewSongId === song.id && !deckPreviewLoadingId) {
+        stopDeckPreview();
+        renderOfflinePickerList();
+        return;
+      }
+      stopDeckPreview();
+      deckPreviewLoadingId = song.id;
+      renderOfflinePickerList();
+      try {
+        await initAudioGraph();
+        await ensureAudioRunning();
+        if (!audioCtx) throw new Error('no-audio-context');
+        if (deckPreviewLoadingId !== song.id) return;
+        const full = await getSongByIdFromDB(song.id);
+        if (!full || !full.audioData) throw new Error('no-audio-data');
+        if (deckPreviewLoadingId !== song.id) return;
+        let buf = (deckPreviewCache.id === song.id) ? deckPreviewCache.buf : null;
+        if (!buf) {
+          buf = await decodeAudio(audioCtx, full.audioData.slice(0));
+          deckPreviewCache = { id: song.id, buf };
+        }
+        if (deckPreviewLoadingId !== song.id) return;
+        const clickNode = getDataClickNode();
+        if (!clickNode) throw new Error('no-click-bus');
+        const startSec = Math.max(0, Math.min(Math.max(0, buf.duration - 0.6), Number(full.trimStartSec) || 0));
+        const dur = Math.max(1, Math.min(12, buf.duration - startSec));
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        const gain = audioCtx.createGain();
+        // The click-side gain node is already MONO (channelCount=1, explicit) → L+R downmix.
+        gain.gain.value = 0.8;
+        src.connect(gain);
+        gain.connect(clickNode);
+        const t0 = audioCtx.currentTime + 0.02;
+        gain.gain.setValueAtTime(0.8, t0);
+        gain.gain.setValueAtTime(0.8, t0 + Math.max(0.1, dur - 0.5));
+        gain.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+        src.onended = () => {
+          if (deckPreviewSrc === src) {
+            deckPreviewSrc = null; deckPreviewGain = null; deckPreviewSongId = null; deckPreviewLoadingId = null;
+            if (document.getElementById('offlinePickerBackdrop')?.classList.contains('open')) renderOfflinePickerList();
+          }
+        };
+        src.start(t0, startSec, dur);
+        deckPreviewSrc = src;
+        deckPreviewGain = gain;
+        deckPreviewSongId = song.id;
+        deckPreviewLoadingId = null;
+        if (deckPreviewTimer) clearTimeout(deckPreviewTimer);
+        deckPreviewTimer = setTimeout(() => {
+          deckPreviewTimer = null;
+          if (deckPreviewSongId === song.id) {
+            stopDeckPreview();
+            if (document.getElementById('offlinePickerBackdrop')?.classList.contains('open')) renderOfflinePickerList();
+          }
+        }, (dur + 0.2) * 1000);
+        renderOfflinePickerList();
+        notify('🎧 พรีวิวฝั่งคลิก (โมโน = เพลง+คลิก) 12 วิ — PA ไม่ดัง', 3200);
+      } catch (_) {
+        if (deckPreviewLoadingId === song.id) {
+          deckPreviewLoadingId = null;
+          deckPreviewSongId = null;
+          renderOfflinePickerList();
+          notify('พรีวิวไม่ได้ — ไฟล์นี้อาจเสียหรือยังโหลดไม่ครบ', 4000);
+        }
+      }
+    }
+
     async function loadAllOfflineSongsMeta() {
       try {
         const all = await getAllSongsMetaFromDB();
@@ -13799,7 +14118,7 @@
         empty.className = 'dim-txt';
         empty.style.padding = '12px';
         empty.style.textAlign = 'center';
-        empty.textContent = 'ยังไม่มีเพลงออฟไลน์ในเครื่อง — ไปที่แท็บ SETUP เพื่อวางลิ้งก์ Google Drive แล้วกดซิงก์เก็บลงเครื่อง หรือกด "+ ไฟล์เครื่อง"';
+        empty.textContent = 'ยังไม่มีเพลงออฟไลน์ในเครื่อง — กด "+ นำเข้าไฟล์" ด้านบนเพื่อเลือกเพลงจาก Files / iCloud Drive ของ iPad หรือซิงก์จาก Google Drive ในแท็บ SETUP';
         listEl.appendChild(empty);
         return;
       }
@@ -13852,6 +14171,16 @@
         btns.style.gap = '4px';
         btns.style.flexShrink = '0';
 
+        const prevBtn = document.createElement('button');
+        prevBtn.className = 'btn-sm';
+        prevBtn.style.minWidth = '38px';
+        prevBtn.title = 'พรีวิวฝั่งคลิก (โมโน: เพลง + คลิก) — ไม่ออก PA';
+        prevBtn.textContent = deckPreviewLoadingId === song.id ? '⏳' : (deckPreviewSongId === song.id ? '⏹' : '🎧');
+        prevBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleDeckPreview(song);
+        });
+
         const addBtn = document.createElement('button');
         addBtn.className = 'btn-sm btn-on';
         addBtn.textContent = '+ คิว';
@@ -13875,7 +14204,7 @@
           notify(`โหลด "${song.title}" ลงคิวและแสดง Waveform แล้ว ✓`);
         });
 
-        btns.append(addBtn, loadBtn);
+        btns.append(prevBtn, addBtn, loadBtn);
         row.append(meta, btns);
         listEl.appendChild(row);
       });
@@ -13902,8 +14231,14 @@
         bd?.classList.add('open');
         setTimeout(() => searchEl?.focus(), 40);
       });
-      closeBtn?.addEventListener('click', () => bd?.classList.remove('open'));
-      bd?.addEventListener('click', (e) => { if (e.target === bd) bd.classList.remove('open'); });
+      closeBtn?.addEventListener('click', () => { bd?.classList.remove('open'); clearDeckPreviewCache(); });
+      document.getElementById('offlinePickerImportBtn')?.addEventListener('click', () => {
+        const inp = document.getElementById('quickAddQueueInput');
+        if (!inp) return;
+        inp.value = '';
+        inp.click();
+      });
+      bd?.addEventListener('click', (e) => { if (e.target === bd) { bd.classList.remove('open'); clearDeckPreviewCache(); } });
       searchEl?.addEventListener('input', () => renderOfflinePickerList());
       refreshOfflineSongCountButton();
     }
@@ -14364,6 +14699,24 @@
         return targets.length;
       };
       cleanOrphansBtn?.addEventListener('click', async () => {
+        const targets = [...driveState.orphanDriveIds];
+        if (!targets.length) return;
+        // Deleting cached audio is irreversible, so always show what will be removed first.
+        let preview = '';
+        try {
+          const metas = await getAllSongsMetaFromDB();
+          const byId = new Map(metas.map((m) => [m.id, m]));
+          preview = targets.slice(0, 6).map((id) => {
+            const m = byId.get(id);
+            const label = (m && (m.title || m.fileName)) || id;
+            return `• ${label.length > 38 ? label.slice(0, 38) + '…' : label}`;
+          }).join('\n');
+        } catch (_) {}
+        const more = targets.length > 6 ? `\n…และอีก ${targets.length - 6} ไฟล์` : '';
+        const ok = window.confirm(
+          `ลบไฟล์เพลงที่โหลดไว้ออฟไลน์ ${targets.length} ไฟล์ ที่ไม่พบในโฟลเดอร์ Google Drive ปัจจุบัน?\n\n${preview}${more}\n\nไฟล์ต้นฉบับบน Drive ยังอยู่ แต่ต้องโหลดลงเครื่องใหม่ — การลบนี้ย้อนกลับไม่ได้`
+        );
+        if (!ok) return;
         const n = await cleanDriveOrphans();
         if (n > 0) notify(`ล้างไฟล์แคชเก่าที่ไม่ตรงกับโฟลเดอร์ปัจจุบันแล้ว (${n} ไฟล์) ✓`, 4500);
       });
@@ -15249,7 +15602,7 @@
     const p = $('scMasterPower'); if (p) { p.classList.toggle('is-on', masterOn); p.textContent = masterOn ? 'MASTER: ON' : 'MASTER: OFF'; }
     setMaster();
   });
-  $('btnScMasterReset')?.addEventListener('click', () => {
+  function resetMixerAllToDefaults() {
     if (!window.confirm('รีเซ็ต Fader ทุกช่อง, Mute/Solo, Master, Limiter และ Reverb กลับค่าเริ่มต้นทั้งหมดหรือไม่?')) return;
     // Reset also clears MUTE/SOLO, otherwise a forgotten solo keeps other channels silent.
     scSolo = null;
@@ -15287,7 +15640,10 @@
     try { closeScSceneModal(); } catch (_) {}
     syncBusTarget();
     try { persistConsolePreferences(); } catch (_) {}
-  });
+  }
+  // Same action reachable from two places: the mixer toolbar RESET and the SCENE manager footer.
+  $('btnScMasterReset')?.addEventListener('click', resetMixerAllToDefaults);
+  $('btnScSceneResetAll')?.addEventListener('click', resetMixerAllToDefaults);
 
   /* ---------------- EQ curve canvas (frequency response + RTA) ---------------- */
   const EQ_FREQS = (() => { const n = 128, a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = 20 * Math.pow(1000, i / (n - 1)); return a; })();

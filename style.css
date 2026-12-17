@@ -1661,6 +1661,7 @@
     }
 
     .q-step-val {
+      touch-action: none;
       min-height: 30px;
       padding: 0 6px;
       border: none;
@@ -1689,6 +1690,12 @@
     .q-step-val:active:not(:disabled) {
       background: rgba(255, 255, 255, 0.06);
       box-shadow: none;
+    }
+
+    .q-step-val.is-scrubbing {
+      color: var(--accent-hi);
+      background: rgba(217, 130, 24, 0.16);
+      box-shadow: inset 0 0 0 1px rgba(240, 161, 58, 0.55);
     }
 
     /* ===== AKAI MPC-STYLE PAD SAMPLER ===== */

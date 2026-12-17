@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
   <link rel="manifest" href="./manifest.json" />
   <title>STAGE CONSOLE</title>
-  <link rel="stylesheet" href="./style.css?v=1.1.16" />
+  <link rel="stylesheet" href="./style.css?v=1.2.15" />
   <style>
     #scBootSplash{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0c0d0e;transition:opacity .35s;}
     #scBootSplash.hide{opacity:0;pointer-events:none;}
@@ -59,7 +59,7 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1 class="brand-title" style="margin:0;">STAGE CONSOLE</h1>
-      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.1.16</span>
+      <span id="appVersionBadge" class="tag" style="font-size:0.68rem;">v1.2.15</span>
       <button type="button" id="updateAvailablePill" class="update-pill-btn" title="มีเวอร์ชันใหม่พร้อมอัปเดต — กดเพื่อดูรายละเอียด">🔔 อัปเดตใหม่</button>
       <span id="modeBadge" class="tag">STOPPED</span>
       <span id="offlineReadyBadge" class="tag" style="font-size:0.68rem;">PWA</span>
@@ -109,6 +109,7 @@
       <div class="section">
         <div class="now-playing-banner">
           <span id="rClickSyncBadge" class="tag" style="display:none;">R-CLICK: WAITING</span>
+          <span id="deckReadyBadge" class="tag" style="display:none;color:#6ee7a0;border-color:#245c3a;background:#0f2017;">NEXT ON DECK</span>
           <span id="dataDurationLabel" style="display:none;">00:00.0</span>
           <div class="np-main-row">
             <div class="track-title-wrap">
@@ -121,6 +122,7 @@
             <div class="np-countdown-box" aria-label="Remaining track time">
               <span class="np-countdown-kicker">REMAINING</span>
               <span id="remainTimeLabel" class="np-countdown-val">-00:00.0</span>
+              <span id="remainBarsLabel" class="np-countdown-kicker" style="color:#8d94a0;">—</span>
             </div>
           </div>
         </div>
@@ -169,8 +171,8 @@
         <div class="section-head">
           <span class="section-label">QUEUE (<span id="setlistCountLabel">0</span>)</span>
           <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="addQueueSongsBtn" class="btn-sm guard" style="display:none;" title="เพิ่มไฟล์เสียงจากเครื่อง">+ FILES</button>
-            <button type="button" id="addQueueFolderBtn" class="btn-sm guard" style="display:none;" title="Import entire folder / playlist from iPad Files">+ FOLDER</button>
+            <button type="button" id="addQueueSongsBtn" class="btn-sm guard" title="เพิ่มไฟล์เสียงจากคลังไฟล์ของ iPad (Files / iCloud Drive / On My iPad)">+ ไฟล์</button>
+            <button type="button" id="addQueueFolderBtn" class="btn-sm guard" title="นำเข้าทั้งโฟลเดอร์ (รองรับบนคอมพิวเตอร์ — Safari บน iPad อาจไม่รองรับ)">+ โฟลเดอร์</button>
             <input id="quickAddQueueInput" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.aif,.aiff,.flac,.caf,.ogg,.opus,.mp4" multiple style="display:none;" />
             <input id="quickAddFolderInput" type="file" webkitdirectory multiple style="display:none;" />
           </div>
@@ -1264,6 +1266,7 @@ OFF</button>
           <span class="pane-title" style="color:var(--accent-hi);">คลังเพลงออฟไลน์ในเครื่อง</span>
           <span id="offlinePickerCountBadge" class="tag data">0 เพลงพร้อมเล่น</span>
         </div>
+        <button type="button" id="offlinePickerImportBtn" class="btn-sm btn-on" title="เลือกเพลงจากคลังไฟล์ของ iPad (Files / iCloud Drive / On My iPad)">+ นำเข้าไฟล์</button>
         <button type="button" id="offlinePickerCloseBtn" class="btn-sm">ปิด</button>
       </div>
       <input id="offlinePickerSearchInput" type="text" aria-label="Search offline songs" placeholder="ค้นหาเพลงออฟไลน์ (ชื่อเพลง / คีย์ / BPM)..." style="width:100%;" />
@@ -1700,11 +1703,11 @@ OFF</button>
       <div id="scSceneList" class="sc-scene-list"></div>
       <div class="sc-scene-foot">
         <span class="dim-txt" style="font-size:0.72rem;">รีเซ็ตค่ามิกเซอร์ทั้งหมดกลับค่าเริ่มต้น (0.0 dB)</span>
-        <button type="button" id="btnScMasterReset" class="btn-sm btn-stop" title="รีเซ็ต Master + Fader ทุกช่องกลับค่าเริ่มต้น">↺ รีเซ็ตมิกเซอร์ทั้งหมด</button>
+        <button type="button" id="btnScSceneResetAll" class="btn-sm btn-stop" title="รีเซ็ต Master + Fader ทุกช่องกลับค่าเริ่มต้น">↺ รีเซ็ตมิกเซอร์ทั้งหมด</button>
       </div>
     </div>
   </div>
 
-  <script src="./js/app.js?v=1.1.16" defer></script>
+  <script src="./js/app.js?v=1.2.15" defer></script>
 </body>
 </html>
