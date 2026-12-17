@@ -1,12 +1,12 @@
 ﻿dst_name,src_name,mode,note
 24 K magic Fm 107.mp3,24 K magic Fm 107.mp3,BUILD,
-7 Years.mp3,7 Years.mp3,BUILD_R_UNITY,คลิกอยู่ในช่องเพลง (L=R) -> ต้องเรนเดอร์ใหม่ | คลิกไม่ถูกแตะ (unity)
+7 Years.mp3,7 Years.mp3,DROP,คลิกอยู่ในทั้ง L+R (corr=0.947) -> ลบออก
 APT - Cm - 149.mp3,APT - Cm - 149.mp3,BUILD,
 Adventure Of A Lifetime 112.mp3,Adventure Of A Lifetime 112.mp3,BUILD,
 Attention Ebm 100.mp3,Attention Ebm 100.mp3,BUILD,
 BUTTERFLY 120.mp3,BUTTERFLY 120.mp3,BUILD,
 Bass Adventure Of A Lifetime.mp3,Bass Adventure Of A Lifetime.mp3,BUILD,
-Bass How Do I Live.mp3,Bass How Do I Live.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+Bass How Do I Live.mp3,Bass How Do I Live.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 Bass I Swear.mp3,Bass I Swear.mp3,BUILD,
 Bass Until You.mp3,Bass Until You.mp3,BUILD,
 Because Of You.mp3,Because Of You.mp3,BUILD,
@@ -46,14 +46,14 @@ Let her go.mp3,Let her go.mp3,BUILD,
 Loop ( ฉันจึงวนกลับมา )-Eb -98.mp3,Loop ( ฉันจึงวนกลับมา )-Eb -98.mp3,BUILD,
 Love On Top  94..mp3,Love On Top  94..mp3,BUILD,
 Love You I Do.mp3,Love You I Do.mp3,BUILD,
-Lucky 65.mp3,Lucky 65.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+Lucky 65.mp3,Lucky 65.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 MOONLIT FLOOR -C -110.mp3,MOONLIT FLOOR -C -110.mp3,BUILD,
 Messy 111.mp3,Messy 111.mp3,BUILD,
 Miss Call 80.mp3,Miss Call 80.mp3,BUILD,
 Music Lover 126..mp3,Music Lover 126..mp3,BUILD,
 My Daisy 122.mp3,My Daisy 122.mp3,BUILD,
 My Heart Will Go On 99..mp3,My Heart Will Go On 99..mp3,BUILD,
-My Love 72.mp3,My Love 72.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+My Love 72.mp3,My Love 72.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 One More Night.mp3,One More Night.mp3,BUILD,
 Perfect.mp3,Perfect.mp3,BUILD,
 Play That Funky Music.mp3,Play That Funky Music.mp3,BUILD,
@@ -65,7 +65,7 @@ SEPTEMBER.mp3,SEPTEMBER.mp3,BUILD,
 Santeria.mp3,Santeria.mp3,BUILD,
 Save Your Tears 118..mp3,Save Your Tears 118..mp3,BUILD,
 Shape Of You 96.mp3,Shape Of You 96.mp3,BUILD,
-She Will Be Love.mp3,She Will Be Love.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+She Will Be Love.mp3,She Will Be Love.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 Sir Duke -B- 105.mp3,Sir Duke -B- 105.mp3,BUILD,
 Slow Motion (ระวังมันชนโอ๋).mp3,Slow Motion (ระวังมันชนโอ๋).mp3,BUILD,
 Slow Motion เขมร.mp3,Slow Motion เขมร.mp3,BUILD,
@@ -73,14 +73,14 @@ So Easy (To Fall In Love) 140.mp3,So Easy (To Fall In Love) 140.mp3,BUILD,
 Stay With Me MIKI 108.mp3,Stay With Me MIKI 108.mp3,BUILD,
 Still Loving You Gm.mp3,Still Loving You Gm.mp3,BUILD,
 Sugar.mp3,Sugar.mp3,BUILD,
-Sunday Morning 88.mp3,Sunday Morning 88.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+Sunday Morning 88.mp3,Sunday Morning 88.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 Take Me To Church  .mp3,Take Me To Church  .mp3,BUILD,
 Tears in Heaven.mp3,Tears in Heaven.mp3,BUILD,
 The Scientist 73.mp3,The Scientist 73.mp3,BUILD,
 Timemachine (ไทม์แมชชีน) 106..mp3,Timemachine (ไทม์แมชชีน) 106..mp3,BUILD,
 Top Of The World.mp3,Top Of The World.mp3,BUILD,
 Until I Found You.mp3,Until I Found You.mp3,BUILD,
-Uptown Funk 115.mp3,Uptown Funk 115.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+Uptown Funk 115.mp3,Uptown Funk 115.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 Versace on the Floor A -5 87..mp3,Versace on the Floor A -5 87..mp3,BUILD,
 Versace on the Floor C -2 87..mp3,Versace on the Floor C -2 87..mp3,BUILD,
 Wind Of Change C -76.mp3,Wind Of Change C -76.mp3,BUILD,
@@ -123,7 +123,7 @@ You're Beautiful.mp3,You_re Beautiful.mp3,BUILD,
 ถ่านไฟเก่า มีประสาน.mp3,ถ่านไฟเก่า มีประสาน.mp3,BUILD,
 ถ้าคิดถึงเธอมากกว่านี้ 114.mp3,ถ้าคิดถึงเธอมากกว่านี้ 114.mp3,BUILD,
 ถ้าเธอรักใครคนหนึ่ง 76.mp3,ถ้าเธอรักใครคนหนึ่ง 76.mp3,BUILD,
-ทนได้ทนไป -B major-70.mp3,ทนได้ทนไป -B major-70.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+ทนได้ทนไป -B major-70.mp3,ทนได้ทนไป -B major-70.mp3,BUILD_R_UNITY,ไม่มีคลิกจริง (R=มิวสิก) -> คง R=เพลง unchanged
 ทีละน้อย 86.mp3,ทีละน้อย 86.mp3,BUILD,
 ที่รัก.mp3,ที่รัก.mp3,BUILD,
 ที่สุดของหัวใจ 73.mp3,ที่สุดของหัวใจ 73.mp3,BUILD,
@@ -169,7 +169,7 @@ You're Beautiful.mp3,You_re Beautiful.mp3,BUILD,
 ลงใจ 75.mp3,ลงใจ 75.mp3,BUILD,
 ลืมไปแล้วว่าลืมยังไง 109.mp3,ลืมไปแล้วว่าลืมยังไง 109.mp3,BUILD,
 ลูกอม 110.mp3,ลูกอม 110.mp3,BUILD,
-ลูกแก้ว 172.mp3,ลูกแก้ว 172.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+ลูกแก้ว 172.mp3,ลูกแก้ว 172.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 วัดปะหล่ะ 103.mp3,วัดปะหล่ะ 103.mp3,BUILD,
 สองรัก Gt 78.mp3,สองรัก Gt 78.mp3,BUILD,
 สักวันฉันจะหายดี  74.mp3,สักวันฉันจะหายดี  74.mp3,BUILD,
@@ -177,7 +177,7 @@ You're Beautiful.mp3,You_re Beautiful.mp3,BUILD,
 สันละกะยา (ระนาด) 100.mp3,สันละกะยา (ระนาด) 100.mp3,BUILD,
 สันละกายา 100.mp3,สันละกายา 100.mp3,BUILD,
 สายเกินไป.mp3,สายเกินไป.mp3,BUILD,
-สาริกาลิ้นทอง B 82.mp3,สาริกาลิ้นทอง B 82.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+สาริกาลิ้นทอง B 82.mp3,สาริกาลิ้นทอง B 82.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 สิ่งมีชีวิตที่เรียกว่าหัวใจ 89.mp3,สิ่งมีชีวิตที่เรียกว่าหัวใจ 89.mp3,BUILD,
 สีดา.mp3,สีดา.mp3,BUILD,
 ส่วนต่าง A71.mp3,ส่วนต่าง A71.mp3,BUILD,
@@ -185,7 +185,7 @@ You're Beautiful.mp3,You_re Beautiful.mp3,BUILD,
 หยุด 93.mp3,หยุด 93.mp3,BUILD,
 หยุดตรงนี้ที่เธอ C 78.mp3,หยุดตรงนี้ที่เธอ C 78.mp3,BUILD,
 ห้องสีขาว 75.mp3,ห้องสีขาว 75.mp3,BUILD,
-อมพระมาพูด.mp3,อมพระมาพูด.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+อมพระมาพูด.mp3,อมพระมาพูด.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 อยากมีแฟนแล้ว 148.mp3,อยากมีแฟนแล้ว 148.mp3,BUILD,
 อยากเป็นคนรัก ไม่อยากเป็นชู้  (รวม) 74.mp3,อยากเป็นคนรัก ไม่อยากเป็นชู้  (รวม) 74.mp3,BUILD,
 อยากเริ่มต้นใหม่กับคนเดิม 82.mp3,อยากเริ่มต้นใหม่กับคนเดิม 82.mp3,BUILD,
@@ -206,7 +206,7 @@ You're Beautiful.mp3,You_re Beautiful.mp3,BUILD,
 เปลี่ยน Bb 67.mp3,เปลี่ยน Bb 67.mp3,BUILD,
 เปิดใจให้ขี้เหล้าแหน่ 104.mp3,เปิดใจให้ขี้เหล้าแหน่ 104.mp3,BUILD,
 เป็นไปไม่ได้ 90.mp3,เป็นไปไม่ได้ 90.mp3,BUILD,
-เพลงรักในวันลา  Ab 57 170.mp3,เพลงรักในวันลา  Ab 57 170.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+เพลงรักในวันลา  Ab 57 170.mp3,เพลงรักในวันลา  Ab 57 170.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 เมดเลย์ คิ้ม.mp3,เมดเลย์ คิ้ม.mp3,BUILD,
 เมื่อถูกค้นพพบ 98.mp3,เมื่อถูกค้นพพบ 98.mp3,BUILD,
 เมื่อไหร่จะบอก.mp3,เมื่อไหร่จะบอก.mp3,BUILD,
@@ -220,7 +220,7 @@ You're Beautiful.mp3,You_re Beautiful.mp3,BUILD,
 เหลวไหล 127.mp3,เหลวไหล 127.mp3,BUILD,
 เอาปากกามาวง 90.mp3,เอาปากกามาวง 90.mp3,BUILD,
 แนะนำให้เป็นแฟนเรา 97 (คีย์บอร์ดลา).mp3,แนะนำให้เป็นแฟนเรา 97 (คีย์บอร์ดลา).mp3,BUILD,
-โต๊ะริม DATA Sound Beat 83.995 17-8-65.mp3,โต๊ะริม DATA Sound Beat 83.995 17-8-65.mp3,BUILD_R_UNITY,ช่องคลิกมีเพลง (ไม่มีคลิกแยก) | คลิกไม่ถูกแตะ (unity)
+โต๊ะริม DATA Sound Beat 83.995 17-8-65.mp3,โต๊ะริม DATA Sound Beat 83.995 17-8-65.mp3,BUILD,มีคลิกใน R (ผสมดนตรี) -> normalize click ไป -6 dBFS
 โลกทั้งใบ.mp3,โลกทั้งใบ.mp3,BUILD,
 โลกที่แบกไว้ 63 MD G.mp3,โลกที่แบกไว้ 63 MD G.mp3,BUILD,
 ไม่ต้องมีคำบรรยาย G 88.mp3,ไม่ต้องมีคำบรรยาย G 88.mp3,BUILD,
