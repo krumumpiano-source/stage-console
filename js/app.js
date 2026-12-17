@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.21';
+    const APP_VERSION = '1.2.22';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
@@ -4697,6 +4697,25 @@
       });
       await Promise.all(jobs);
       if (loadedAny) refreshVoiceCountUI();
+    }
+
+    // CLR on a COUNT-IN slot must always land back on the built-in 1-2-3-4 voice, never on
+    // silence/synth. Drops any custom WAV from IndexedDB and re-decodes the bundled WAV now,
+    // because the bundled-samples promise may already be resolved from a run where this slot
+    // was muted.
+    async function restoreVoiceCountSlot(idx) {
+      const slot = voiceCountSlots[idx];
+      if (!slot) return false;
+      slot.cleared = false;
+      slot.buffer = null;
+      slot.name = `Count ${idx + 1}.wav`;
+      try { await saveSettingToDB(`voice_count_${idx}`, null); } catch (_) {}
+      bundledSamplesPromise = null;
+      if (audioCtx && slot.bundledUrl) {
+        try { slot.buffer = (await fetchAndDecodeWav(slot.bundledUrl)) || slot.buffer; } catch (_) {}
+      }
+      refreshVoiceCountUI();
+      return Boolean(slot.buffer);
     }
 
     function ensureSfxPadBuffer(pad) {
@@ -12823,6 +12842,7 @@
       btn.addEventListener('click', async () => {
         await initAudioGraph();
         await ensureAudioRunning();
+        await ensureVoiceCountLoaded();
         triggerVoiceCountBeat(Number(btn.dataset.vcTest), audioCtx.currentTime);
       });
     });
@@ -12830,22 +12850,30 @@
     document.querySelectorAll('[data-vc-clr]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const idx = Number(btn.dataset.vcClr);
-        voiceCountSlots[idx].buffer = null;
-        voiceCountSlots[idx].cleared = true;
-        voiceCountSlots[idx].name = `Default ${idx + 1}`;
-        await saveSettingToDB(`voice_count_${idx}`, { cleared: true });
-        refreshVoiceCountUI();
+        const restored = await restoreVoiceCountSlot(idx);
+        notify(restored
+          ? `COUNT ${idx + 1}: คืนเสียงนับในตัวแล้ว ✓`
+          : `COUNT ${idx + 1}: ล้างเสียงที่โหลดเองแล้ว (จะใช้เสียงนับในตัวเมื่อโหลดได้)`,
+        2600);
       });
     });
 
     async function loadSavedVoiceCountsFromDB() {
       // Pass 1: read flags first (no audio needed) so a user CLR is honoured before bundled WAVs load
       const saved = [];
+      let restoredLegacyClear = false;
       for (let i = 0; i < voiceCountSlots.length; i++) {
         let s = null;
         try { s = await loadSettingFromDB(`voice_count_${i}`); } catch (_) {}
         saved.push(s);
-        if (s && s.cleared) voiceCountSlots[i].cleared = true;
+        if (s && s.cleared && !s.audioData) {
+          // Older builds saved { cleared: true } and that permanently muted the bundled
+          // 1-2-3-4 voice. CLR now means "restore the built-in voice", so drop the stale flag.
+          try { await saveSettingToDB(`voice_count_${i}`, null); } catch (_) {}
+          voiceCountSlots[i].cleared = false;
+          voiceCountSlots[i].name = `Count ${i + 1}.wav`;
+          restoredLegacyClear = true;
+        }
       }
       // Pass 2: custom WAVs (bundled defaults are loaded once by ensureBundledSamplesLoaded)
       for (let i = 0; i < voiceCountSlots.length; i++) {
@@ -12860,6 +12888,11 @@
         }
       }
       refreshVoiceCountUI();
+      if (restoredLegacyClear && audioCtx) {
+        // The bundled promise may have resolved while these slots were muted.
+        bundledSamplesPromise = null;
+        ensureBundledSamplesLoaded().catch(() => {});
+      }
     }
 
     const accentBtn = document.getElementById('accentBtn');
@@ -13138,6 +13171,7 @@
     document.getElementById('testVoiceCountAllBtn')?.addEventListener('click', async () => {
       await initAudioGraph();
       await ensureAudioRunning();
+      await ensureVoiceCountLoaded();
       const beatSec = 60 / Math.max(30, Math.min(280, state.bpm || 120));
       const base = audioCtx.currentTime + 0.03;
       for (let i = 0; i < 4; i++) {
