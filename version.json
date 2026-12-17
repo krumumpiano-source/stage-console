@@ -1,9 +1,20 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.11",
+  "version": "1.2.12",
   "releaseDate": "2026-12-17",
-  "summary": "STAGE CONSOLE 1.2.11 — ยืด guiro-2 ให้ดังต่อเนื่องเป็นธรรมชาติ (351ms → ~800ms) พร้อมหาง decay นุ่มนวล ไม่มี hiss",
+  "summary": "STAGE CONSOLE 1.2.12 — Low cut 90Hz ให้ sampling เครื่องดนตรีทุกตัว ลดความอู้อี้/rumble ช่วงต่ำ",
   "changelog": [
+    {
+      "version": "1.2.12",
+      "date": "2026-12-17",
+      "title": "Low cut 90 Hz on all percussion sampling",
+      "added": [],
+      "fixed": [
+        "ใส่ high-pass 90Hz (12dB/oct) ให้ sample เครื่องดนตรีทุกตัว (bongo, conga, cowbell, guiro, claps, shaker, tambourine, timbale, pomang, pmr, glong2, khong, ching, chaab) รวม 109 ไฟล์ ลด rumble/ความอู้อี้ช่วงต่ำ",
+        "คงระดับ peak เดิมของแต่ละไฟล์ (ไม่มีไฟล์ไหน peak สูงกว่าเดิม — headroom บน iPad ยังปลอดภัย) และคงความยาว/ไดนามิกเดิม",
+        "ไม่ได้แตะ metronome/voice/count/FX (เช่น Drop Sound ซึ่งเป็นเสียงเบส) — อัปเกรด cache audio v5 → v6"
+      ]
+    },
     {
       "version": "1.2.11",
       "date": "2026-12-17",
