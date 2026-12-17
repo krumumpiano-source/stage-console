@@ -1,9 +1,20 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.10",
-  "releaseDate": "2026-12-16",
-  "summary": "STAGE CONSOLE 1.2.10 — กู้ความยาวเต็มของ guiro ให้ถูกต้อง (guiro-2 กลับมาเต็ม 351ms) และแก้ cache เสียง",
+  "version": "1.2.11",
+  "releaseDate": "2026-12-17",
+  "summary": "STAGE CONSOLE 1.2.11 — ยืด guiro-2 ให้ดังต่อเนื่องเป็นธรรมชาติ (351ms → ~800ms) พร้อมหาง decay นุ่มนวล ไม่มี hiss",
   "changelog": [
+    {
+      "version": "1.2.11",
+      "date": "2026-12-17",
+      "title": "Extend guiro-2 with natural decay tail",
+      "added": [],
+      "fixed": [
+        "guiro-2 (ทั้ง 4 velocity) ยืดจาก 351ms เป็น ~800ms ด้วยหาง decay ธรรมชาติต่อเนื่องจากเสียง scrape จริง — ไม่ใช่การใส่เสียงสังเคราะหห์หรือ hiss",
+        "คงระดับ velocity เดิม (hi −2.5 / mid −6.6 / p2 −12.5 / low −22.3 dBFS) และ fade ลงจนเงียบสนิท ไม่มีเสียงตัดปลาย",
+        "อัปเกรด cache เสียง audio v4 → v5 ให้ iPad โหลด guiro-2 ใหม่"
+      ]
+    },
     {
       "version": "1.2.10",
       "date": "2026-12-16",
