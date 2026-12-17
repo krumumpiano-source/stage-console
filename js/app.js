@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.15';
+    const APP_VERSION = '1.2.16';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
@@ -14104,6 +14104,46 @@
       return task;
     }
 
+    // ---- On-device library management (v1.2.16) --------------------------------------------
+    // Removing a song only drops the app's own copy (IndexedDB 'songs' + its queue entry).
+    // The original audio file on disk / on the Drive folder is NEVER touched.
+    async function deleteLibrarySong(song) {
+      if (!song || !song.id) return;
+      if (state.currentSongId === song.id) {
+        return notify('เพลงนี้โหลดอยู่ในเดค — เลือกเพลงอื่นก่อนแล้วค่อยลบ', 3800);
+      }
+      try {
+        if (deckPreviewSongId === song.id) stopDeckPreview();
+        await deleteSongFromDB(song.id);
+        cachedOfflineSongsSnapshot = cachedOfflineSongsSnapshot.filter((s) => s.id !== song.id);
+        state.setlistItems = await getAllSetlistItemsFromDB();
+        renderSetlistQueueList();
+        try { await refreshDriveCachedIdSet(); } catch (_) {}
+        renderOfflinePickerList();
+        refreshOfflineSongCountButton();
+        notify(`ลบ "${song.title}" ออกจากคลังในเครื่องแล้ว ✓ (ไฟล์ต้นฉบับไม่ถูกแตะ)`, 3200);
+      } catch (err) {
+        notify('ลบไม่สำเร็จ: ' + (err && err.message ? err.message : err), 4200);
+      }
+    }
+
+    async function purgeOfflineLibrary() {
+      if (state.isDataPlaying) return notify('หยุดเล่นเพลงก่อนลบคลังครับ', 3500);
+      const keepId = state.currentSongId;
+      const targets = cachedOfflineSongsSnapshot.filter((s) => s.id !== keepId);
+      if (!targets.length) return notify('ไม่มีเพลงให้ลบ (เหลือเพลงที่โหลดอยู่ในเดค)', 3500);
+      let n = 0;
+      for (const s of targets) {
+        try { await deleteSongFromDB(s.id); n++; } catch (_) {}
+      }
+      state.setlistItems = await getAllSetlistItemsFromDB();
+      renderSetlistQueueList();
+      try { await refreshDriveCachedIdSet(); } catch (_) {}
+      await loadAllOfflineSongsMeta();
+      renderOfflinePickerList();
+      notify(`ลบออกจากคลังในเครื่อง ${n} เพลง — ไฟล์ต้นฉบับยังอยู่ครบ กด "+ นำเข้าไฟล์" เพื่อนำชุดใหม่เข้าได้เลย`, 5200);
+    }
+
     function renderOfflinePickerList() {
       const listEl = document.getElementById('offlinePickerList');
       const badgeEl = document.getElementById('offlinePickerCountBadge');
@@ -14204,7 +14244,27 @@
           notify(`โหลด "${song.title}" ลงคิวและแสดง Waveform แล้ว ✓`);
         });
 
-        btns.append(prevBtn, addBtn, loadBtn);
+        // Two-tap delete: first tap arms the button for 3 s, second tap removes the song.
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn-sm btn-panic';
+        delBtn.style.minWidth = '38px';
+        delBtn.title = 'ลบเพลงนี้ออกจากคลังในเครื่อง (ไฟล์ต้นฉบับไม่ถูกลบ)';
+        delBtn.textContent = '🗑';
+        delBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (delBtn.dataset.armed !== '1') {
+            delBtn.dataset.armed = '1';
+            delBtn.textContent = 'แน่ใจ?';
+            clearTimeout(delBtn._armTimer);
+            delBtn._armTimer = setTimeout(() => { delBtn.dataset.armed = '0'; delBtn.textContent = '🗑'; }, 3000);
+            return;
+          }
+          clearTimeout(delBtn._armTimer);
+          delBtn.disabled = true;
+          await deleteLibrarySong(song);
+        });
+
+        btns.append(prevBtn, addBtn, loadBtn, delBtn);
         row.append(meta, btns);
         listEl.appendChild(row);
       });
@@ -14237,6 +14297,28 @@
         if (!inp) return;
         inp.value = '';
         inp.click();
+      });
+
+      // Whole-library purge, two-tap armed so a stray tap on stage cannot wipe the library.
+      const purgeBtn = document.getElementById('offlinePickerPurgeBtn');
+      purgeBtn?.addEventListener('click', async () => {
+        const total = cachedOfflineSongsSnapshot.length;
+        if (!total) return notify('คลังว่างอยู่แล้ว', 2500);
+        if (purgeBtn.dataset.armed !== '1') {
+          purgeBtn.dataset.armed = '1';
+          purgeBtn.textContent = `แน่ใจ? ลบ ${total} เพลง`;
+          clearTimeout(purgeBtn._armTimer);
+          purgeBtn._armTimer = setTimeout(() => {
+            purgeBtn.dataset.armed = '0';
+            purgeBtn.textContent = '🗑 ลบทั้งคลัง';
+          }, 4000);
+          return;
+        }
+        clearTimeout(purgeBtn._armTimer);
+        purgeBtn.dataset.armed = '0';
+        purgeBtn.textContent = '🗑 ลบทั้งคลัง';
+        purgeBtn.disabled = true;
+        try { await purgeOfflineLibrary(); } finally { purgeBtn.disabled = false; }
       });
       bd?.addEventListener('click', (e) => { if (e.target === bd) { bd.classList.remove('open'); clearDeckPreviewCache(); } });
       searchEl?.addEventListener('input', () => renderOfflinePickerList());
