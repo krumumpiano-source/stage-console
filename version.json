@@ -1,9 +1,18 @@
 {
   "name": "STAGE CONSOLE",
-  "version": "1.2.19",
+  "version": "1.2.20",
   "releaseDate": "2026-12-17",
-  "summary": "STAGE CONSOLE 1.2.19 — ย้อนเสียงนับ COUNT-IN กลับเป็น 1-2-3-4 ชุดเดิม (เก็บฟุตสวิต Bluetooth ไว้)",
+  "summary": "STAGE CONSOLE 1.2.20 — เสียงนับ 1-2-3-4 ชุดเดิม + Bluetooth foot switch",
   "changelog": [
+    {
+      "version": "1.2.20",
+      "date": "2026-12-17",
+      "title": "อัปเดตเวอร์ชัน 1.2.20 — บิลด์ปัจจุบันเสถียร",
+      "changed": [
+        "เสียงนับ COUNT-IN เป็นชุด 1-2-3-4 เดิม (เสถียร)",
+        "คงฟีเจอร์ Bluetooth foot switch (Learn mode) ไว้ครบถ้วน"
+      ]
+    },
     {
       "version": "1.2.19",
       "date": "2026-12-17",
