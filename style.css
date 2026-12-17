@@ -7298,3 +7298,45 @@ body.sc-mixer-full #rightPane > .pane-head .seg-tabs { margin-left: 0; }
   border-top: 1px solid var(--line);
   font-size: 11px;
 }
+
+/* ===== BLUETOOTH FOOT SWITCH (SETUP → FOOT SWITCH) ===== */
+.footswitch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.footswitch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  background: var(--panel-alt);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.footswitch-row.learning {
+  border-color: var(--accent-hi);
+  box-shadow: 0 0 0 1px var(--accent-hi) inset;
+  background: linear-gradient(90deg, rgba(240, 161, 58, 0.10), var(--panel-alt));
+}
+.footswitch-label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  font-size: 0.78rem;
+  color: var(--ink);
+}
+.footswitch-mapping {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--accent-hi);
+  white-space: nowrap;
+}
+.footswitch-mapping.empty {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+.footswitch-row .btn-sm {
+  flex: 0 0 auto;
+}

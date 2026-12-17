@@ -1,6 +1,6 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.16';
+    const APP_VERSION = '1.2.18';
     window.__scAppBooted = true;
 
     // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
@@ -2830,6 +2830,7 @@
       metroBeatVol: 1.0,
       metroSubVol: 1.0,
       voiceCountVol: 1.0,
+      voiceCountLang: 'eng',
       percVelS: 0.50,
       percVelM: 0.75,
       percVelH: 1.0,
@@ -3023,12 +3024,19 @@
       beat:   { buffer: null, name: 'Bundled Kit Mid' },
       sub:    { buffer: null, name: 'Bundled Kit Low' }
     };
-    const voiceCountSlots = [
-      { buffer: null, name: 'Count 1.wav', bundledUrl: './audio/count-1.wav' },
-      { buffer: null, name: 'Count 2.wav', bundledUrl: './audio/count-2.wav' },
-      { buffer: null, name: 'Count 3.wav', bundledUrl: './audio/count-3.wav' },
-      { buffer: null, name: 'Count 4.wav', bundledUrl: './audio/count-4.wav' }
-    ];
+    const voiceCountSlots = [];
+    for (let i = 1; i <= 16; i++) {
+      const nn = String(i).padStart(2, '0');
+      voiceCountSlots.push({
+        buffer: null,
+        name: `Count ${i}.wav`,
+        bundledUrlEn: `./audio/count-eng-${nn}.wav`,
+        bundledUrlTh: `./audio/count-thai-${nn}.wav`
+      });
+    }
+    function voiceCountBundledUrl(slot) {
+      return (state.voiceCountLang === 'thai' ? slot.bundledUrlTh : slot.bundledUrlEn) || null;
+    }
     let bundledSamplesPromise = null;
     const activeChingVoices = new Set();
     let pendingMetroSlotKey = null;
@@ -3049,6 +3057,7 @@
         metroBeatVol: state.metroBeatVol,
         metroSubVol: state.metroSubVol,
         voiceCountVol: state.voiceCountVol,
+        voiceCountLang: state.voiceCountLang,
         percVelS: state.percVelS,
         percVelM: state.percVelM,
         percVelH: state.percVelH,
@@ -4683,8 +4692,10 @@
       if (!audioCtx) return;
       let loadedAny = false;
       const jobs = voiceCountSlots.map(async (slot, idx) => {
-        if (!slot || slot.buffer || !slot.bundledUrl || slot.cleared) return;
-        const buf = await fetchAndDecodeWav(slot.bundledUrl);
+        if (!slot || slot.buffer || slot.cleared) return;
+        const url = voiceCountBundledUrl(slot);
+        if (!url) return;
+        const buf = await fetchAndDecodeWav(url);
         if (buf && !slot.buffer) {
           slot.buffer = buf;
           slot.name = `Count ${idx + 1}.wav`;
@@ -6816,12 +6827,7 @@
     }
 
     function getVoiceCountSlotForBeat(beatIndex) {
-      const ts = `${state.beatsPerBar}/${state.beatUnit}`;
-      if (ts === '2/4' || ts === '3/4' || ts === '4/4') return Math.min(3, beatIndex);
-      if (ts === '5/4') return beatIndex < 3 ? beatIndex : beatIndex - 3;
-      if (ts === '6/8' || ts === '9/8' || ts === '12/8') return beatIndex % 3;
-      if (ts === '7/8') return [0, 1, 0, 1, 0, 1, 2][beatIndex] ?? (beatIndex % 4);
-      return beatIndex % 4;
+      return Math.max(0, Math.min(voiceCountSlots.length - 1, beatIndex));
     }
 
     // The 1-2-3-4 count must sit at the same level as the click it leads into, so it rides the
@@ -6851,8 +6857,8 @@
         return true;
       }
       // Clean pitched fallback when WAVs are not yet loaded
-      if (beatIndex < 4) {
-        const freqs = [1174.66, 880.0, 987.77, 1046.5];
+      if (beatIndex < 16) {
+        const freqs = [1174.66, 880.0, 987.77, 1046.5, 1108.73, 1318.51, 1396.91, 1567.98, 1760.0, 1975.53, 2093.0, 2349.32, 2637.02, 2793.83, 3135.96, 3520.0];
         const osc = audioCtx.createOscillator();
         const env = audioCtx.createGain();
         osc.type = 'triangle';
@@ -10038,6 +10044,13 @@
       const nextIdx = (state.activeSetlistIndex + 1) % state.setlistItems.length;
       await queueSongForNextBar(nextIdx);
     });
+    document.getElementById('prevSetlistBtn')?.addEventListener('click', async () => {
+      if (!state.setlistItems.length) return notify('Setlist queue is empty.');
+      const prevIdx = state.activeSetlistIndex > 0
+        ? state.activeSetlistIndex - 1
+        : state.setlistItems.length - 1;
+      await queueSongForNextBar(prevIdx);
+    });
 
     const autoChainBtn = document.getElementById('autoChainBtn');
     autoChainBtn.addEventListener('click', () => {
@@ -12780,6 +12793,31 @@
       }
     });
 
+    function syncVoiceCountLangUI() {
+      document.querySelectorAll('[data-vc-lang]').forEach((btn) => {
+        btn.classList.toggle('btn-on', btn.dataset.vcLang === state.voiceCountLang);
+      });
+    }
+    document.querySelectorAll('[data-vc-lang]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const lang = btn.dataset.vcLang;
+        if (!lang || state.voiceCountLang === lang) return;
+        state.voiceCountLang = lang;
+        voiceCountSlots.forEach((slot, idx) => {
+          if (!slot.custom && !slot.cleared) {
+            slot.buffer = null;
+            slot.name = `Count ${idx + 1}.wav`;
+          }
+        });
+        syncVoiceCountLangUI();
+        refreshVoiceCountUI();
+        await initAudioGraph().catch(() => {});
+        void ensureVoiceCountLoaded();
+        persistConsolePreferences();
+      });
+    });
+    syncVoiceCountLangUI();
+
     document.querySelectorAll('[data-vc-load]').forEach((btn) => {
       btn.addEventListener('click', () => {
         pendingVoiceCountIdx = Number(btn.dataset.vcLoad);
@@ -12801,6 +12839,7 @@
         voiceCountSlots[idx].buffer = await decodeAudio(audioCtx, raw.slice(0));
         voiceCountSlots[idx].name = file.name;
         voiceCountSlots[idx].cleared = false;
+        voiceCountSlots[idx].custom = true;
         await saveSettingToDB(`voice_count_${idx}`, { name: file.name, audioData: raw.slice(0) });
         refreshVoiceCountUI();
       } catch (_) {
@@ -12821,6 +12860,7 @@
         const idx = Number(btn.dataset.vcClr);
         voiceCountSlots[idx].buffer = null;
         voiceCountSlots[idx].cleared = true;
+        voiceCountSlots[idx].custom = false;
         voiceCountSlots[idx].name = `Default ${idx + 1}`;
         await saveSettingToDB(`voice_count_${idx}`, { cleared: true });
         refreshVoiceCountUI();
@@ -12845,6 +12885,7 @@
             voiceCountSlots[i].buffer = await decodeAudio(audioCtx, s.audioData.slice(0));
             voiceCountSlots[i].name = s.name || `Count ${i + 1}`;
             voiceCountSlots[i].cleared = false;
+            voiceCountSlots[i].custom = true;
           } catch (_) {}
         }
       }
@@ -13129,7 +13170,8 @@
       await ensureAudioRunning();
       const beatSec = 60 / Math.max(30, Math.min(280, state.bpm || 120));
       const base = audioCtx.currentTime + 0.03;
-      for (let i = 0; i < 4; i++) {
+      const beats = Math.max(1, Math.min(16, state.beatsPerBar || 4));
+      for (let i = 0; i < beats; i++) {
         triggerVoiceCountBeat(i, base + i * beatSec);
       }
     });
@@ -13329,6 +13371,7 @@
         if (typeof prefs.metroBeatVol === 'number') state.metroBeatVol = prefs.metroBeatVol;
         if (typeof prefs.metroSubVol === 'number') state.metroSubVol = prefs.metroSubVol;
         if (typeof prefs.voiceCountVol === 'number') state.voiceCountVol = prefs.voiceCountVol;
+        if (prefs.voiceCountLang === 'thai' || prefs.voiceCountLang === 'eng') state.voiceCountLang = prefs.voiceCountLang;
         if (typeof prefs.percVelS === 'number') state.percVelS = prefs.percVelS;
         if (typeof prefs.percVelM === 'number') state.percVelM = prefs.percVelM;
         if (typeof prefs.percVelH === 'number') state.percVelH = prefs.percVelH;
@@ -13460,6 +13503,7 @@
         b.classList.toggle('btn-on', Number(b.dataset.metroKit) === state.metroSoundKit);
       });
       updateVoiceCountButtonUI();
+      syncVoiceCountLangUI();
 
       toggleTempoMapBtn.classList.toggle('btn-on', state.tempoMapEnabled);
       toggleTempoMapBtn.textContent = `MAP: ${state.tempoMapEnabled ? 'ON' : 'OFF'}`;
@@ -13627,7 +13671,10 @@
         if (activeKit && activeKit.urls) {
           ['accent', 'beat', 'sub'].forEach((s) => addUrl(activeKit.urls[s]));
         }
-        voiceCountSlots.forEach((slot) => addUrl(slot.bundledUrl));
+        voiceCountSlots.forEach((slot) => {
+          addUrl(slot.bundledUrlEn);
+          addUrl(slot.bundledUrlTh);
+        });
         percussionInstruments.forEach((inst) => {
           if (inst && inst.urls) Object.values(inst.urls).forEach(addUrl);
         });
@@ -16558,4 +16605,298 @@
   })();
 
   if (canvas) requestAnimationFrame(tick);
+})();
+
+/* =============================================================================
+   BLUETOOTH FOOT SWITCH · Learn-based mapping (Keyboard-HID + Web MIDI)
+   -----------------------------------------------------------------------------
+   ผู้ใช้จับคู่ฟุตสวิต Bluetooth ใน การตั้งค่า → Bluetooth ของ iPad จากนั้นเข้าหน้า
+   SETUP → FOOT SWITCH เลือกปุ่มที่ต้องการ → LEARN → เหยียบสวิต ระบบจะจำสัญญาณ
+   (คีย์บอร์ดหรือโน้ต/CC ของ MIDI) แล้วเรียกปุ่มนั้นทันทีที่เหยียบในครั้งถัดไป
+   ============================================================================= */
+(function () {
+  if (typeof document === 'undefined') return;
+  const $ = (id) => document.getElementById(id);
+  const LS_KEY = 'soulciety_footswitch_v1';
+
+  // ปุ่มบนเวทีที่ฟุตสวิตเรียกได้ — ทุกปุ่มเรียก DOM เดิมของแอปจึงได้ logic ครบ
+  const ACTIONS = [
+    { id: 'playData',   label: '▶ PLAY / PAUSE DATA',                  target: () => $('playDataBtn') },
+    { id: 'cue',        label: '⏮ CUE (กลับต้นเพลง)',                   target: () => $('cueTrimStartBtn') },
+    { id: 'next',       label: '⏭ NEXT (เพลงถัดไป)',                    target: () => $('nextSetlistBtn') },
+    { id: 'prev',       label: '⏮ PREV (เพลงก่อนหน้า)',                 target: () => $('prevSetlistBtn') },
+    { id: 'metro',      label: '▶ METRO (แตะ=เล่น/หยุด · ค้าง=หยุด)',   hold: true, target: () => $('toggleBtn') },
+    { id: 'tap',        label: '🎻 TAP TEMPO',                           target: () => $('tapBtn') },
+    { id: 'beat1',      label: '↺ BEAT 1 SYNC',                         target: () => $('metroBeat1Btn') },
+    { id: 'countin',    label: '🎙 COUNT-IN 1-2-3-4',                    target: () => $('voiceCountBtn') },
+    { id: 'countnext',  label: '🎙 1-2-3-4 → NEXT (TEMPO)',             target: () => $('countInNextBtn') },
+    { id: 'panic',      label: '🔴 PANIC MUTE',                          target: () => $('panicMuteBtn') },
+    { id: 'autonext',   label: '🔁 AUTO-NEXT (เปิด/ปิด)',                target: () => $('autoChainBtn') },
+    { id: 'stopallsfx', label: '■ STOP ALL SFX',                         target: () => $('sfxStopAllBtn') },
+    { id: 'perc',       label: '🥁 PERCUSSION (เปิด/หยุด)',              target: () => $('percPlayBtn') },
+    { id: 'ritard',     label: '🐢 RITARD',                              target: () => $('ritardBtn') },
+    { id: 'accel',      label: '🐇 ACCEL',                               target: () => $('accelBtn') },
+    { id: 'hold',       label: '✋ HOLD (Fermata)',                       target: () => $('holdFermataBtn') },
+    { id: 'atempo',     label: 'A TEMPO',                                target: () => $('aTempoBtn') },
+    { id: 'bar-1',      label: 'BAR JUMP -1',                            target: () => document.querySelector('[data-bar-jump="-1"]') },
+    { id: 'bar+1',      label: 'BAR JUMP +1',                            target: () => document.querySelector('[data-bar-jump="+1"]') },
+    { id: 'bar+4',      label: 'BAR JUMP +4',                            target: () => document.querySelector('[data-bar-jump="+4"]') },
+  ];
+
+  let mappings = {};     // { [actionId]: signal }
+  let learnTarget = null; // actionId ที่กำลังรอรับสัญญาณ
+  let midiOk = false;
+  let midiInputs = [];
+  let activePresses = {}; // signalId -> actionId (ปุ่มที่กดค้างอยู่)
+  let releaseTimers = {}; // signalId -> กันกรณีอุปกรณ์ไม่ส่งสัญญาณปล่อย
+
+  function loadMappings() {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.mappings) mappings = parsed.mappings;
+      }
+    } catch (_) { mappings = {}; }
+  }
+  function saveMappings() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ mappings })); } catch (_) {}
+  }
+
+  function signalLabel(sig) {
+    if (!sig) return '—';
+    if (sig.kind === 'key') return 'KEY ' + (sig.code || sig.key || '?');
+    if (sig.kind === 'midi') return 'MIDI CH' + (sig.channel + 1) + (sig.type === 'cc' ? ' CC' : ' NOTE') + ' ' + sig.data1;
+    return '?';
+  }
+  function actionOf(id) { return ACTIONS.find((a) => a.id === id); }
+
+  function signalIdOf(sig) {
+    if (!sig) return '';
+    if (sig.kind === 'key') return 'key:' + (sig.code || ('k' + sig.key));
+    return 'midi:' + sig.channel + ':' + sig.type + ':' + sig.data1;
+  }
+  function sigMatchesKey(sig, e) {
+    if (!sig || sig.kind !== 'key') return false;
+    if (sig.code && e.code && sig.code === e.code) return true;
+    if (sig.key && e.key && sig.key === e.key) return true;
+    return false;
+  }
+  function decodeMidi(data) {
+    if (!data || data.length < 2) return null;
+    const status = data[0];
+    const top = status & 0xF0;
+    const channel = status & 0x0F;
+    const data1 = data[1];
+    const data2 = data.length > 2 ? data[2] : 0;
+    if (top === 0x90) return { channel, type: 'note', data1, down: data2 > 0 };
+    if (top === 0x80) return { channel, type: 'note', data1, down: false };
+    if (top === 0xB0) return { channel, type: 'cc', data1, down: data2 > 0 };
+    return null;
+  }
+  function synthPointer(type, el) {
+    if (!el) return;
+    try {
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true }));
+    } catch (_) {
+      el.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+    }
+  }
+  // กด (down): ปุ่มทั่วไป trigger ทันที; ปุ่มแบบค้าง (hold) ส่ง pointerdown ให้ logic เดิม (จับเวลาค้าง)
+  function pressAction(action) {
+    const el = (typeof action.target === 'function') ? action.target() : null;
+    if (!action.hold) { el?.click(); return; }
+    synthPointer('pointerdown', el);
+    const sid = signalIdOf(mappings[action.id]);
+    activePresses[sid] = action.id;
+    clearTimeout(releaseTimers[sid]);
+    releaseTimers[sid] = setTimeout(() => releaseAction(sid), 1600);
+  }
+  // ปล่อย (up): ปุ่มค้างจะได้ pointerup แล้ว click (ถ้ายังไม่ถูก hold-จนหยุดไปแล้ว)
+  function releaseAction(sid) {
+    clearTimeout(releaseTimers[sid]);
+    delete releaseTimers[sid];
+    const actionId = activePresses[sid];
+    if (!actionId) return;
+    delete activePresses[sid];
+    const action = actionOf(actionId);
+    if (!action) return;
+    const el = (typeof action.target === 'function') ? action.target() : null;
+    synthPointer('pointerup', el);
+    synthPointer('pointercancel', el);
+    el?.click();
+  }
+
+  function render() {
+    const list = $('footswitchActionList');
+    if (!list) return;
+    list.textContent = '';
+    for (const action of ACTIONS) {
+      const sig = mappings[action.id] || null;
+      const learning = learnTarget === action.id;
+
+      const row = document.createElement('div');
+      row.className = 'footswitch-row' + (learning ? ' learning' : '');
+
+      const label = document.createElement('div');
+      label.className = 'footswitch-label';
+      label.textContent = action.label;
+
+      const map = document.createElement('div');
+      map.className = 'footswitch-mapping' + (sig ? '' : ' empty');
+      map.textContent = learning ? '🔴 เหยียบสวิตตอนนี้…' : signalLabel(sig);
+
+      const learnBtn = document.createElement('button');
+      learnBtn.type = 'button';
+      learnBtn.className = 'btn-sm ' + (learning ? 'btn-on' : 'guard');
+      learnBtn.textContent = learning ? 'รอรับ…' : 'LEARN';
+      learnBtn.addEventListener('click', () => startLearn(action.id));
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'btn-sm btn-panic';
+      clearBtn.textContent = '×';
+      clearBtn.title = 'ล้างการเชื่อมโยงนี้';
+      clearBtn.disabled = !sig;
+      clearBtn.addEventListener('click', () => {
+        delete mappings[action.id];
+        if (learnTarget === action.id) learnTarget = null;
+        saveMappings();
+        render();
+      });
+
+      row.append(label, map, learnBtn, clearBtn);
+      list.appendChild(row);
+    }
+    renderMidiStatus();
+  }
+
+  function startLearn(id) {
+    if (learnTarget === id) { learnTarget = null; render(); return; }
+    learnTarget = id;
+    render();
+    if (typeof notify === 'function') notify('โหมด LEARN: เหยียบฟุตสวิตที่ต้องการเชื่อมต่อ…', 3200);
+  }
+
+  function assignSignal(sig) {
+    if (!learnTarget) return false;
+    const id = learnTarget;
+    learnTarget = null;
+    mappings[id] = sig;
+    saveMappings();
+    render();
+    const action = actionOf(id);
+    if (typeof notify === 'function') notify('เชื่อมต่อแล้ว: ' + signalLabel(sig) + ' → ' + (action ? action.label : id), 2800);
+    return true;
+  }
+
+  function isEditableTarget(e) {
+    const tag = (e.target && e.target.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+  }
+
+  // คอนโทรลคีย์บอร์ด (รวมทั้งฟุตสวิตแบบคีย์บอร์ด) — capture phase เพื่อกันชนกับชอร์ตคัตเดิม
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+
+    if (e.key === 'Escape' && learnTarget) {
+      learnTarget = null;
+      render();
+      if (typeof notify === 'function') notify('ยกเลิกโหมด LEARN', 1500);
+      return;
+    }
+
+    if (!learnTarget) {
+      if (isEditableTarget(e) || e.repeat) return;
+      for (const action of ACTIONS) {
+        const sig = mappings[action.id];
+        if (sigMatchesKey(sig, e)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pressAction(action);
+          return;
+        }
+      }
+      return;
+    }
+
+    // โหมด LEARN
+    if (isEditableTarget(e) || e.repeat) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    assignSignal({ kind: 'key', code: e.code || '', key: e.key || '' });
+  }, true);
+
+  // ปล่อยคีย์ (สำหรับปุ่มแบบค้างที่ต้องแยกแตะ vs ค้าง เช่น METRO)
+  window.addEventListener('keyup', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    for (const action of ACTIONS) {
+      const sig = mappings[action.id];
+      if (sig && sig.kind === 'key' && sigMatchesKey(sig, e)) {
+        releaseAction(signalIdOf(sig));
+        return;
+      }
+    }
+  }, true);
+
+  // ---- Web MIDI (ฟุตสวิตแบบ MIDI เช่น iRig BlueBoard) ----
+  function onMidiMessage(evt) {
+    const m = decodeMidi(evt.data);
+    if (!m) return;
+    const sig = { kind: 'midi', channel: m.channel, type: m.type, data1: m.data1 };
+
+    if (learnTarget) { if (m.down) assignSignal(sig); return; }
+
+    for (const action of ACTIONS) {
+      const mm = mappings[action.id];
+      if (mm && mm.kind === 'midi' && mm.channel === m.channel && mm.type === m.type && mm.data1 === m.data1) {
+        if (m.down) pressAction(action);
+        else releaseAction(signalIdOf(sig));
+        return;
+      }
+    }
+  }
+
+  function setupMidi() {
+    if (!('requestMIDIAccess' in navigator)) { midiOk = false; renderMidiStatus(); return; }
+    navigator.requestMIDIAccess({ sysex: false }).then((midi) => {
+      midiOk = true;
+      const attach = () => {
+        midiInputs = [];
+        for (const input of midi.inputs.values()) {
+          midiInputs.push({ name: input.name || 'MIDI Device' });
+          input.onmidimessage = onMidiMessage;
+        }
+        renderMidiStatus();
+      };
+      attach();
+      midi.onstatechange = () => attach();
+    }).catch(() => { midiOk = false; renderMidiStatus(); });
+  }
+
+  function renderMidiStatus() {
+    const badge = $('footswitchMidiBadge');
+    if (!badge) return;
+    if (!('requestMIDIAccess' in navigator)) { badge.textContent = 'MIDI: ไม่รองรับ'; return; }
+    if (midiOk && midiInputs.length) { badge.textContent = 'MIDI: ' + midiInputs.length + ' อุปกรณ์'; return; }
+    if (midiOk) { badge.textContent = 'MIDI: รออุปกรณ์'; return; }
+    badge.textContent = 'MIDI: —';
+  }
+
+  function init() {
+    loadMappings();
+    render();
+    setupMidi();
+    $('footswitchClearAllBtn')?.addEventListener('click', () => {
+      mappings = {};
+      learnTarget = null;
+      saveMappings();
+      render();
+      if (typeof notify === 'function') notify('ล้างการเชื่อมโยงฟุตสวิตทั้งหมดแล้ว', 1800);
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
