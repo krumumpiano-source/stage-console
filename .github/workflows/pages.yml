@@ -56,7 +56,22 @@ jobs:
             --self-defending false \
             --disable-console-output false
 
+          # Same protection pass for the analysis module (self-contained: page + worker both load it)
+          npx --yes javascript-obfuscator _site/js/analysis.js \
+            --output _site/js/analysis.js \
+            --compact true \
+            --identifier-names-generator hexadecimal \
+            --rename-globals false \
+            --string-array true \
+            --string-array-encoding base64 \
+            --string-array-threshold 0.5 \
+            --control-flow-flattening false \
+            --dead-code-injection false \
+            --self-defending false \
+            --disable-console-output false
+
           # Verify obfuscated JS syntax before deploying
+          node --check _site/js/analysis.js
           node --check _site/js/app.js
 
       - name: Upload Pages artifact

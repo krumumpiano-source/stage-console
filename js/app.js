@@ -1,7 +1,169 @@
 
     const APP_NAME = 'STAGE CONSOLE';
-    const APP_VERSION = '1.2.22';
+    const APP_VERSION = '1.2.24';
     window.__scAppBooted = true;
+
+    // ===== PERF INSTRUMENTATION (PF-07) =====================================================
+    // Lightweight stopwatch for the three things that decide whether the deck feels fast on stage:
+    //   deck   = tap a song -> READY (with laps: idb / decode / click / peaks / trim)
+    //   play   = tap PLAY -> audio graph armed (+ how far ahead it was scheduled)
+    //   lib    = open the song library -> list painted
+    //   import = one imported file -> decoded + analysed + stored
+    // Always on, negligible cost. Read it by long-pressing the version badge (top-left).
+    const PERF_SAMPLE_LIMIT = 20;
+    const perfLog = { deck: [], play: [], lib: [], import: [] };
+    const perfOpen = new Map();
+    let perfHudEl = null;
+
+    function perfNow() {
+      return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    }
+
+    // Returns a token so a superseded run (e.g. the player tapped two songs quickly) can never
+    // close the newer session and report a nonsense number.
+    function perfBegin(name) {
+      const t = perfNow();
+      const token = (perfOpen.get(name)?.token || 0) + 1;
+      perfOpen.set(name, { t0: t, last: t, laps: {}, token });
+      return token;
+    }
+
+    // Marks the end of a sub-phase (time since the previous lap/begin).
+    function perfLap(name, label) {
+      const o = perfOpen.get(name);
+      if (!o) return;
+      const t = perfNow();
+      o.laps[label] = Math.round(t - o.last);
+      o.last = t;
+    }
+
+    function perfEnd(name, meta, token = null) {
+      const o = perfOpen.get(name);
+      if (!o) return null;
+      if (token !== null && o.token !== token) return null;
+      perfOpen.delete(name);
+      const total = Math.round(perfNow() - o.t0);
+      const bucket = perfLog[name];
+      if (!bucket) return total;
+      // A session left open across an unrelated action must not pollute the averages.
+      if (total > 60000) return total;
+      bucket.push({ ts: Date.now(), total, laps: o.laps, meta: meta || null });
+      if (bucket.length > PERF_SAMPLE_LIMIT) bucket.shift();
+      perfRefreshHud();
+      return total;
+    }
+
+    function perfStats(values) {
+      if (!values.length) return { n: 0, last: 0, avg: 0, max: 0 };
+      const sorted = values.slice().sort((a, b) => a - b);
+      const sum = values.reduce((s, v) => s + v, 0);
+      return {
+        n: values.length,
+        last: values[values.length - 1],
+        avg: Math.round(sum / values.length),
+        max: sorted[sorted.length - 1]
+      };
+    }
+
+    function perfReport() {
+      const out = {};
+      Object.keys(perfLog).forEach((k) => {
+        out[k] = perfStats(perfLog[k].map((s) => s.total));
+        out[k].lastLaps = perfLog[k].length ? perfLog[k][perfLog[k].length - 1].laps : {};
+        out[k].lastMeta = perfLog[k].length ? perfLog[k][perfLog[k].length - 1].meta : null;
+      });
+      return out;
+    }
+
+    function perfRow(label, stats, unit) {
+      const esc = (v) => String(v).replace(/[<>&]/g, '');
+      return `<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#94a3b8">${esc(label)}</span><span>${stats.n ? `${stats.last}${unit || ' ms'} · ${esc('เฉลี่ย')} ${stats.avg} · ${esc('สูงสุด')} ${stats.max} (n=${stats.n})` : '—'}</span></div>`;
+    }
+
+    function perfRefreshHud() {
+      if (!perfHudEl || perfHudEl.style.display === 'none') return;
+      const body = perfHudEl.querySelector('#scPerfBody');
+      if (!body) return;
+      const r = perfReport();
+      const lapText = Object.keys(r.deck.lastLaps || {}).map((k) => `${k} ${r.deck.lastLaps[k]}`).join(' · ');
+      const playMeta = r.play.lastMeta || {};
+      body.innerHTML = [
+        perfRow('DECK แตะ→READY', r.deck),
+        lapText ? `<div style="color:#64748b;font-size:11px;margin:0 0 6px 8px">${lapText}</div>` : '',
+        perfRow('PLAY → เสียง', r.play) + (playMeta.sched != null ? `<div style="color:#64748b;font-size:11px;margin:0 0 6px 8px">sched +${playMeta.sched} ms (${playMeta.mode || '-'})</div>` : ''),
+        perfRow('เปิดคลังเพลง', r.lib),
+        perfRow('นำเข้า 1 ไฟล์', r.import),
+        '<div style="color:#475569;font-size:11px;margin-top:8px">กดค้างที่เลขเวอร์ชันเพื่อปิด · ตัวเลขเป็น ms</div>'
+      ].join('');
+    }
+
+    function ensurePerfHud() {
+      if (perfHudEl) return perfHudEl;
+      const el = document.createElement('div');
+      el.id = 'scPerfHud';
+      el.style.cssText = 'position:fixed;z-index:99998;right:12px;bottom:12px;width:min(380px,92vw);max-height:60vh;overflow:auto;display:none;background:rgba(8,10,12,.95);color:#e5e7eb;border:1px solid #2b3440;border-radius:12px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;box-shadow:0 12px 32px rgba(0,0,0,.55)';
+      el.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px">' +
+          '<strong style="color:#7dd3fc;letter-spacing:.08em">PERF</strong>' +
+          '<span style="display:flex;gap:6px">' +
+            '<button type="button" id="scPerfClear" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:2px 8px;font:inherit">ล้างค่า</button>' +
+            '<button type="button" id="scPerfClose" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:2px 10px;font:inherit">✕</button>' +
+          '</span>' +
+        '</div><div id="scPerfBody"></div>';
+      document.body.appendChild(el);
+      el.querySelector('#scPerfClose').addEventListener('click', () => { el.style.display = 'none'; });
+      el.querySelector('#scPerfClear').addEventListener('click', () => {
+        Object.keys(perfLog).forEach((k) => { perfLog[k].length = 0; });
+        perfRefreshHud();
+      });
+      perfHudEl = el;
+      return el;
+    }
+
+    function togglePerfHud() {
+      const el = ensurePerfHud();
+      const showing = el.style.display === 'block';
+      el.style.display = showing ? 'none' : 'block';
+      if (!showing) perfRefreshHud();
+    }
+
+    // Long-press the version badge (top-left) to show/hide the numbers. Not in LOCK's guard list,
+    // so it works on stage without unlocking anything.
+    function initPerfHudTrigger() {
+      const badge = document.getElementById('appVersionBadge');
+      if (!badge || badge.dataset.perfTrigger === '1') return;
+      badge.dataset.perfTrigger = '1';
+      let holdTimer = null;
+      const start = (e) => {
+        if (e && e.pointerType === 'mouse' && e.button !== 0) return;
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => { holdTimer = null; togglePerfHud(); }, 700);
+      };
+      const cancel = () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } };
+      badge.addEventListener('pointerdown', start);
+      ['pointerup', 'pointercancel', 'pointerleave', 'contextmenu'].forEach((ev) => badge.addEventListener(ev, cancel));
+    }
+
+    // Exposed for diagnostics / automated smoke tests.
+    window.__scPerf = { log: perfLog, report: perfReport, toggle: togglePerfHud };
+
+    // Diagnostic hooks used by the automated checks (worker vs main-thread equivalence + timings).
+    // They only read/compute — they never mutate deck state.
+    window.__scDiag = {
+      analyzeClicksSync: (buffer) => analyzeRightChannelClicks(buffer),
+      analyzeClicksAsync: (buffer) => analyzeRightChannelClicksAsync(buffer),
+      computeWaveformPeaks: (buffer) => computeWaveformPeaks(buffer),
+      detectTightWaveformTrim: (buffer) => detectTightWaveformTrim(buffer),
+      clickWorkerStatus: () => ({ active: !!clickWorker, broken: clickWorkerBroken, pending: clickWorkerPending.size, error: clickWorkerLastError }),
+      clickWorkerSourceFetched: () => !!clickWorkerSourcePromise,
+      decodeUrl: async (url) => {
+        const res = await fetch(url);
+        const raw = await res.arrayBuffer();
+        await initAudioGraph();
+        await ensureAudioRunning();
+        return decodeAudio(audioCtx, raw);
+      }
+    };
 
     // Per-kit metronome loudness trim (dB) calibrated so every kit's ACCENT lands on the -6.0 dBFS
     // DATA CLICK reference (effective = sample peak + METRO_CLICK_TRIM(-5.0) + kit trim).
@@ -33,6 +195,7 @@
       if (bootSplash) { setTimeout(() => bootSplash.classList.add('hide'), 150); }
       const badge = document.getElementById('appVersionBadge');
       if (badge) badge.textContent = `v${APP_VERSION}`;
+      try { initPerfHudTrigger(); } catch (_) {}
       const label = document.getElementById('appVersionLabel');
       if (label) label.textContent = `${APP_NAME} · v${APP_VERSION}`;
 
@@ -940,7 +1103,10 @@
     });
 
     const DB_NAME = 'SoulCietyStageConsoleDB';
-    const DB_VERSION = 2;
+    // v3: song audio payloads live in their own 'songAudio' store. Song records in 'songs' are
+    // metadata only, so listing / searching / saving a song no longer has to read+rewrite the
+    // whole (20-90 MB) audio blob.
+    const DB_VERSION = 3;
     let idbInstance = null;
     let idbOpenPromise = null;
 
@@ -952,6 +1118,7 @@
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains('songs')) db.createObjectStore('songs', { keyPath: 'id' });
+          if (!db.objectStoreNames.contains('songAudio')) db.createObjectStore('songAudio', { keyPath: 'id' });
           if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
           if (!db.objectStoreNames.contains('setlist')) db.createObjectStore('setlist', { keyPath: 'queueId' });
         };
@@ -997,20 +1164,61 @@
       return `${len}:${(h >>> 0).toString(16).padStart(8, '0')}`;
     }
 
+    function idbGetFrom(db, storeName, key) {
+      return new Promise((res) => {
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const rq = tx.objectStore(storeName).get(key);
+          rq.onsuccess = () => res(rq.result || null);
+          rq.onerror = () => res(null);
+        } catch (_) { res(null); }
+      });
+    }
+
+    // Writes a song record. The audio payload always lands in 'songAudio' while the 'songs'
+    // record keeps metadata only — so metadata edits on stage stay instant.
+    // `record.audioFromStore` means the payload was just read back out of 'songAudio' and has
+    // not changed: re-writing it would only cost disk + time.
     async function saveSongRecordToDB(record) {
-      // Stamp a content fingerprint on any record carrying audio so duplicate downloads/imports
-      // of the same file can later be identified and auto-removed.
-      if (record && record.audioData && record.audioData.byteLength && !record.fingerprint) {
-        try { record.fingerprint = computeAudioFingerprint(record.audioData); } catch (_) {}
+      if (!record || !record.id) return;
+      const hasAudio = Boolean(record.audioData && record.audioData.byteLength);
+      const audioAlreadyStored = record.audioFromStore === true;
+      const writeAudio = hasAudio && !audioAlreadyStored;
+      const meta = { ...record };
+      delete meta.audioData;
+      delete meta.audioFromStore;
+      if (hasAudio) {
+        // Stamp a content fingerprint on any record carrying audio so duplicate downloads/imports
+        // of the same file can later be identified and auto-removed.
+        if (!meta.fingerprint) {
+          try { meta.fingerprint = computeAudioFingerprint(record.audioData); } catch (_) {}
+        }
+        record.fingerprint = meta.fingerprint || null;
+        meta.hasAudio = true;
+        if (!Number(meta.fileSizeBytes)) meta.fileSizeBytes = record.audioData.byteLength;
       }
       const db = await openStageDatabase();
       return new Promise((res, rej) => {
-        const tx = db.transaction('songs', 'readwrite');
-        tx.objectStore('songs').put(record);
+        const tx = writeAudio ? db.transaction(['songs', 'songAudio'], 'readwrite') : db.transaction('songs', 'readwrite');
+        if (writeAudio) {
+          tx.objectStore('songAudio').put({ id: record.id, audioData: record.audioData, fingerprint: meta.fingerprint || null });
+        }
+        tx.objectStore('songs').put(meta);
         tx.oncomplete = res;
         tx.onerror = () => rej(tx.error || new Error('IDB saveSong error'));
         tx.onabort = () => rej(tx.error || new Error('IDB saveSong aborted'));
       });
+    }
+
+    // Metadata-only update (BPM, trim, key, gains, cached analysis). Never touches the audio
+    // payload: a key change on stage must not rewrite 60 MB to disk and stall the deck.
+    async function saveSongMetaToDB(record) {
+      if (!record || !record.id) return;
+      // Legacy records still hold the audio inline — a plain metadata write would drop it.
+      if (record.audioData && record.audioData.byteLength && !record.audioFromStore) {
+        return saveSongRecordToDB(record);
+      }
+      return saveSongRecordToDB({ ...record, audioFromStore: true });
     }
 
     // Auto-remove byte-identical duplicate song records (same audio under different ids),
@@ -1032,8 +1240,11 @@
             const c = e.target.result;
             if (!c) return res();
             const s = c.value;
-            if (s && s.audioData && s.audioData.byteLength) {
-              const fp = s.fingerprint || computeAudioFingerprint(s.audioData);
+            const hasAudio = Boolean(s && (s.hasAudio || (s.audioData && s.audioData.byteLength)));
+            if (hasAudio) {
+              // Stored fingerprints make this a pure metadata scan; legacy inline records get
+              // fingerprinted once here (and are migrated out of the metadata store after).
+              const fp = s.fingerprint || (s.audioData && s.audioData.byteLength ? computeAudioFingerprint(s.audioData) : null);
               if (fp) {
                 if (!groups.has(fp)) groups.set(fp, []);
                 groups.get(fp).push({ id: s.id, syncedAt: s.syncedAt || 0 });
@@ -1106,6 +1317,7 @@
               driveFolderId: s.driveFolderId || null,
               source: s.source || (String(s.id || '').startsWith('gdrive_') ? 'gdrive' : 'local'),
               fileSizeBytes: Number(s.fileSizeBytes) || (s.audioData ? s.audioData.byteLength : 0),
+              fingerprint: s.fingerprint || null,
               syncedAt: s.syncedAt || null,
               title: s.title || '',
               fileName: s.fileName || '',
@@ -1116,7 +1328,7 @@
               dataGainR: s.dataGainR ?? 1.0,
               trimStartSec: s.trimStartSec ?? null,
               trimEndSec: s.trimEndSec ?? null,
-              hasAudio: Boolean(s.audioData)
+              hasAudio: Boolean(s.hasAudio || (s.audioData && s.audioData.byteLength))
             });
           }
           c.continue();
@@ -1126,22 +1338,31 @@
       });
     }
 
+    // Metadata only (no audio payload) — cheap enough to use on every UI refresh.
+    async function getSongMetaByIdFromDB(songId) {
+      const db = await openStageDatabase();
+      return idbGetFrom(db, 'songs', songId);
+    }
+
+    // Full record incl. the audio payload, rehydrated from 'songAudio'. The payload is a fresh
+    // structured clone, so callers may hand it straight to decodeAudioData.
     async function getSongByIdFromDB(songId) {
       const db = await openStageDatabase();
-      return new Promise((res, rej) => {
-        const tx = db.transaction('songs', 'readonly');
-        const req = tx.objectStore('songs').get(songId);
-        req.onsuccess = () => res(req.result || null);
-        req.onerror = () => rej(req.error);
-        tx.onabort = () => rej(tx.error || new Error('IDB getSong aborted'));
-      });
+      const meta = await idbGetFrom(db, 'songs', songId);
+      if (!meta) return null;
+      if (meta.audioData && meta.audioData.byteLength) return meta; // legacy inline payload
+      if (!meta.hasAudio) return meta;
+      const audioRec = await idbGetFrom(db, 'songAudio', songId);
+      if (!audioRec || !audioRec.audioData) return { ...meta, hasAudio: false };
+      return { ...meta, audioData: audioRec.audioData, audioFromStore: true };
     }
 
     async function deleteSongFromDB(songId) {
       const db = await openStageDatabase();
       return new Promise((res, rej) => {
-        const tx = db.transaction(['songs', 'setlist'], 'readwrite');
+        const tx = db.transaction(['songs', 'songAudio', 'setlist'], 'readwrite');
         tx.objectStore('songs').delete(songId);
+        tx.objectStore('songAudio').delete(songId);
         const cur = tx.objectStore('setlist').openCursor();
         cur.onsuccess = (e) => {
           const c = e.target.result;
@@ -1151,6 +1372,69 @@
         tx.onerror = () => rej(tx.error || new Error('IDB deleteSong error'));
         tx.onabort = () => rej(tx.error || new Error('IDB deleteSong aborted'));
       });
+    }
+
+    // ---- One-time storage compaction: move inline audio out of the 'songs' metadata store ----
+    // Older builds kept the whole audio payload inside the song record, so ANY library listing,
+    // dedupe run or metadata save had to read/rewrite tens of MB per song. Songs are now written
+    // split; this sweeper converts the legacy records in the background, one song at a time, and
+    // pauses itself whenever the stage is live.
+    const SONG_AUDIO_SPLIT_FLAG = 'soulciety_song_audio_split_v1';
+    let songAudioSplitRunning = false;
+    let songAudioSplitDone = false;
+
+    async function migrateInlineSongAudio() {
+      if (songAudioSplitRunning || songAudioSplitDone) return;
+      try { if (localStorage.getItem(SONG_AUDIO_SPLIT_FLAG) === '1') { songAudioSplitDone = true; return; } } catch (_) {}
+      songAudioSplitRunning = true;
+      let migrated = 0;
+      try {
+        const db = await openStageDatabase();
+        const keys = await new Promise((res) => {
+          try {
+            const tx = db.transaction('songs', 'readonly');
+            const rq = tx.objectStore('songs').getAllKeys();
+            rq.onsuccess = () => res(rq.result || []);
+            rq.onerror = () => res([]);
+          } catch (_) { res([]); }
+        });
+        for (const key of keys) {
+          // Never compete with live playback.
+          while (state.isRunning || state.isDataPlaying) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          const rec = await idbGetFrom(db, 'songs', key);
+          const audio = rec && rec.audioData;
+          if (!audio || !audio.byteLength) continue;
+          const fingerprint = rec.fingerprint || computeAudioFingerprint(audio);
+          const meta = { ...rec };
+          delete meta.audioData;
+          delete meta.audioFromStore;
+          meta.id = meta.id || key;
+          meta.hasAudio = true;
+          meta.fingerprint = fingerprint;
+          if (!Number(meta.fileSizeBytes)) meta.fileSizeBytes = audio.byteLength;
+          await new Promise((res, rej) => {
+            const tx = db.transaction(['songs', 'songAudio'], 'readwrite');
+            tx.objectStore('songAudio').put({ id: meta.id, audioData: audio, fingerprint });
+            tx.objectStore('songs').put(meta);
+            tx.oncomplete = res;
+            tx.onerror = () => rej(tx.error);
+            tx.onabort = () => rej(tx.error);
+          });
+          migrated++;
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        try { localStorage.setItem(SONG_AUDIO_SPLIT_FLAG, '1'); } catch (_) {}
+        songAudioSplitDone = true;
+      } catch (_) {
+        // Leave the flag unset — the next launch picks up whatever is left.
+      } finally {
+        songAudioSplitRunning = false;
+      }
+      if (migrated) {
+        try { refreshOfflineSongCountButton(); } catch (_) {}
+      }
     }
 
     async function addSetlistItemToDB(item) {
@@ -2873,6 +3157,7 @@
       currentFileName: '',
       currentAudioArrayBuffer: null,
       activeSetlistIndex: -1,
+      currentQueueId: null,
       setlistItems: [],
       dataBuffer: null,
       dataSourceNode: null,
@@ -4239,7 +4524,7 @@
       await initAudioGraph();
       notify('กำลังวัดความดังเพลง...', 2500);
       let decoded;
-      try { decoded = await decodeAudio(audioCtx, song.audioData.slice(0)); }
+      try { decoded = await decodeAudio(audioCtx, song.audioData); }
       catch (_) { notify('decode ไฟล์เสียงไม่สำเร็จ ตรวจสอบไฟล์', 4500); return; }
       // Only normalise the MUSIC channel; the embedded CLICK (other channel) keeps its gain.
       const musicCh = (state.clickChannel === 'L') ? 1 : 0;
@@ -5245,6 +5530,7 @@
       state.currentSongTitle = '';
       state.currentFileName = null;
       state.activeSetlistIndex = -1;
+      state.currentQueueId = null;
       state.seekOffsetSec = 0;
       state.dataSourceNode = null;
       state.dataSourceGain = null;
@@ -5268,157 +5554,170 @@
       try { renderSetlistQueueList(); } catch (_) {}
     }
 
-    function analyzeRightChannelClicks(buffer) {
-      if (!buffer || !buffer.length) {
-        return { found: false, clicks: [], intervalSec: 0, bpm: 0 };
-      }
-      const clickIdx = buffer.numberOfChannels < 2 ? 0 : (state.clickChannel === 'L' ? 0 : 1);
-      const chR = buffer.getChannelData(clickIdx);
-      const sr = buffer.sampleRate;
-      const totalSamples = chR.length;
-      const hop = Math.max(1, Math.floor(sr * 0.005)); // 5 ms frames
-      const numFrames = Math.floor(totalSamples / hop);
-      if (numFrames < 40) return { found: false, clicks: [], intervalSec: 0, bpm: 0 };
-
-      // ---- Onset strength envelope: half-wave-rectified energy rise (time-domain novelty) ----
-      const env = new Float32Array(numFrames);
-      let maxE = 0;
-      {
-        let prev = 0;
-        for (let f = 0; f < numFrames; f++) {
-          const start = f * hop;
-          const end = Math.min(totalSamples, start + hop);
-          let e = 0;
-          for (let i = start; i < end; i++) { const v = chR[i]; e += v * v; }
-          e /= (end - start);
-          const rise = Math.max(0, e - prev);
-          env[f] = rise;
-          if (rise > maxE) maxE = rise;
-          prev = (prev + e) / 2;
-        }
-      }
-      if (maxE < 1e-7) return { found: false, clicks: [], intervalSec: 0, bpm: 0 };
-      for (let f = 0; f < numFrames; f++) env[f] /= maxE;
-
-      // ---- DJ-pro tempo estimate: autocorrelation of the envelope + octave resolution ----
-      const envRate = sr / hop; // envelope frames per second (~200 Hz)
-      const bpmAC = tempoFromOnsetAutocorr(env, numFrames, envRate);
-
-      // ---- Click onsets via local peak picking (feeds R-click sync + IOI cross-check) ----
-      const threshold = 0.15;
-      const minLockoutFrames = Math.max(1, Math.floor(0.17 / 0.005));
-      const rawClicks = [];
-      let lastClickFrame = -minLockoutFrames;
-      for (let f = 1; f < numFrames - 1; f++) {
-        if (f - lastClickFrame < minLockoutFrames) continue;
-        if (env[f] >= threshold && env[f] > env[f - 1] * 1.35) {
-          const searchStart = Math.max(0, (f - 1) * hop);
-          const searchEnd = Math.min(totalSamples, (f + 2) * hop);
-          let localPeak = 0;
-          for (let i = searchStart; i < searchEnd; i++) {
-            const v = Math.abs(chR[i]);
-            if (v > localPeak) localPeak = v;
-          }
-          const onsetLevel = localPeak * 0.25;
-          let onsetSample = f * hop;
-          for (let i = searchStart; i < searchEnd; i++) {
-            if (Math.abs(chR[i]) >= onsetLevel) { onsetSample = i; break; }
-          }
-          rawClicks.push(onsetSample / sr);
-          lastClickFrame = f;
-        }
-      }
-
-      // ---- BPM from inter-onset intervals (secondary / cross-check with the autocorr estimate) ----
-      let ioiBpm = 0, intervalSec = 0;
-      if (rawClicks.length >= 4) {
-        const iois = [];
-        for (let i = 1; i < rawClicks.length; i++) {
-          const dt = rawClicks[i] - rawClicks[i - 1];
-          if (dt >= 0.2 && dt <= 2.0) iois.push(dt);
-        }
-        if (iois.length) {
-          let bestCenter = iois[0], bestCount = 0;
-          const stride = Math.max(1, Math.floor(iois.length / 120));
-          for (let i = 0; i < iois.length; i += stride) {
-            const c = iois[i]; let count = 0;
-            for (let j = 0; j < iois.length; j++) { if (Math.abs(iois[j] - c) <= c * 0.03) count++; }
-            if (count > bestCount) { bestCount = count; bestCenter = c; }
-          }
-          let sum = 0, cnt = 0;
-          for (let j = 0; j < iois.length; j++) {
-            if (Math.abs(iois[j] - bestCenter) <= bestCenter * 0.03) { sum += iois[j]; cnt++; }
-          }
-          if (cnt > 0 && cnt / iois.length >= 0.45) {
-            intervalSec = sum / cnt;
-            ioiBpm = 60 / intervalSec;
-          }
-        }
-      }
-
-      // ---- Combine autocorrelation + IOI into the final BPM ----
-      // The IOI (real metronome-click intervals) is ground truth when reliable; autocorrelation
-      // confirms it and fills in when click-onset detection was too sparse / noisy.
-      let bpm = 0;
-      if (ioiBpm > 0) {
-        bpm = (bpmAC > 0 && Math.abs(bpmAC - ioiBpm) <= Math.max(2, ioiBpm * 0.04))
-          ? (bpmAC + ioiBpm) / 2
-          : ioiBpm;
-      } else if (bpmAC > 0) {
-        bpm = bpmAC;
-      }
-
-      if (bpm >= 40 && bpm <= 240) {
-        const finalInterval = intervalSec > 0 ? intervalSec : 60 / bpm;
-        return { found: true, clicks: rawClicks, intervalSec: finalInterval, bpm: Number(bpm.toFixed(1)) };
-      }
-      return { found: false, clicks: rawClicks.length >= 4 ? rawClicks : [], intervalSec: 0, bpm: 0 };
+    function emptyClickAnalysis() {
+      return { found: false, clicks: [], intervalSec: 0, bpm: 0 };
     }
 
-    // DJ-pro tempo estimation: normalized autocorrelation of the onset envelope.
-    // IOI (real click intervals) is preferred by the caller; this supplies the period for when
-    // the click onsets are too sparse or noisy, and confirms the IOI when they agree.
-    function tempoFromOnsetAutocorr(env, N, envRate) {
-      // Normalized autocorrelation of the onset envelope. Autocorrelation of a metronome click
-      // envelope frequently scores its sub-harmonic highest (a 108 BPM click often peaks at 54,
-      // a 106 BPM click at 53) because the accent/loudness pattern repeats every bar. So we never
-      // trust the global max: we take the SHORTEST lag with a strong local peak (that is the true
-      // click period) and refine it with parabolic interpolation for fractional BPM precision.
-      if (N < 40) return 0;
-      const minLag = Math.max(4, Math.round(envRate * 0.25)); // 240 BPM upper bound
-      const maxLag = Math.round(envRate * 1.5);               // 40 BPM lower bound
-      if (maxLag - minLag < 4 || maxLag >= N) return 0;
-      let mean = 0;
-      for (let i = 0; i < N; i++) mean += env[i];
-      mean /= N;
-      const ac = new Float32Array(maxLag + 1);
-      for (let lag = minLag; lag <= maxLag; lag++) {
-        let s = 0, nn = 0;
-        for (let i = 0; i + lag < N; i++) { s += (env[i] - mean) * (env[i + lag] - mean); nn++; }
-        ac[lag] = nn ? s / nn : 0;
-      }
-      let gMax = -Infinity;
-      for (let lag = minLag; lag <= maxLag; lag++) if (ac[lag] > gMax) gMax = ac[lag];
-      if (gMax <= 0) return 0;
-      let bestLag = -1;
-      for (let lag = minLag; lag < maxLag; lag++) {
-        if (ac[lag] >= gMax * 0.6 && ac[lag] >= ac[lag - 1] && ac[lag] >= ac[lag + 1]) {
-          bestLag = lag; break;
+    // Synchronous reference path: pick the channel carrying the click track, then analyse it.
+    // Never blocks the UI here — callers that run during load use analyzeRightChannelClicksAsync.
+    function analyzeRightChannelClicks(buffer) {
+      if (!buffer || !buffer.length) return emptyClickAnalysis();
+      const clickIdx = buffer.numberOfChannels < 2 ? 0 : (state.clickChannel === 'L' ? 0 : 1);
+      return analyzeClickChannelData(buffer.getChannelData(clickIdx), buffer.sampleRate);
+    }
+
+    // The algorithm itself lives in js/analysis.js, which is loaded by the page (classic script)
+    // and by the analysis worker (importScripts) — one implementation for both. If that file is
+    // missing (stale cache / failed fetch) the deck still works, just without click sync.
+    let clickAnalysisMissingWarned = false;
+
+    function analyzeClickChannelData(chR, sr) {
+      const fn = (typeof SCAnalyzeClickChannelData === 'function') ? SCAnalyzeClickChannelData : null;
+      if (!fn) {
+        if (!clickAnalysisMissingWarned) {
+          clickAnalysisMissingWarned = true;
+          try { notify('ตัววิเคราะห์คลิก/BPM โหลดไม่สำเร็จ — ใช้ BPM ที่บันทึกไว้แทน', 6000); } catch (_) {}
         }
+        return emptyClickAnalysis();
       }
-      if (bestLag < 0) {
-        for (let lag = minLag; lag <= maxLag; lag++) { if (ac[lag] === gMax) { bestLag = lag; break; } }
+      return fn(chR, sr);
+    }
+
+    // ===== CLICK ANALYSIS OFF THE MAIN THREAD (PF-01) =====
+    // analyzeClickChannelData() scans every sample and sweeps up to ~300 autocorrelation lags; on an
+    // iPad that blocks the main thread — which stalls the metronome scheduler and the UI exactly
+    // when the player taps a new song. The worker loads the SAME js/analysis.js the page uses, so
+    // there is one implementation and no code drift. (Extracting the function source with
+    // .toString() was tried first: it breaks in the obfuscated production build because the
+    // obfuscator's string-table helper lives outside the extracted function.)
+    // An AudioBuffer channel is a view and cannot be transferred, so one copy of the click channel
+    // is made and transferred; the heavy loops then run off-thread.
+    // Any worker failure (no Worker support, CSP, blocked blob, timeout) permanently falls back to
+    // the in-page path, which is exactly the pre-1.2.24 behaviour.
+    let clickWorker = null;
+    let clickWorkerBroken = false;
+    let clickWorkerLastError = '';
+    let clickWorkerReqId = 0;
+    const clickWorkerPending = new Map();
+
+    function analysisScriptUrl() {
+      try { return new URL('./js/analysis.js', document.baseURI).href; } catch (_) { return './js/analysis.js'; }
+    }
+
+    // The worker glue is appended to the module text. The module is fetched by the PAGE (not by
+    // importScripts inside the worker): page requests are served by the service worker / HTTP cache,
+    // so this keeps working 100% offline — which is the normal state on stage. importScripts in a
+    // worker bypasses the page's service worker and would fail with no network.
+    function clickWorkerGlue() {
+      return '\nself.onmessage = function (e) {\n' +
+        '  var d = e.data || {};\n' +
+        '  try {\n' +
+        '    if (typeof self.SCAnalyzeClickChannelData !== \'function\') throw new Error(\'analysis module missing\');\n' +
+        '    self.postMessage({ id: d.id, res: self.SCAnalyzeClickChannelData(d.ch, d.sr) });\n' +
+        '  } catch (err) { self.postMessage({ id: d.id, error: String((err && err.message) || err) }); }\n' +
+        '};';
+    }
+
+    let clickWorkerSourcePromise = null;
+    function clickWorkerSourceText() {
+      if (!clickWorkerSourcePromise) {
+        let p;
+        try { p = fetch(analysisScriptUrl(), { cache: 'force-cache' }); } catch (_) { p = fetch(analysisScriptUrl()); }
+        clickWorkerSourcePromise = p
+          .then((res) => { if (!res.ok) throw new Error('analysis.js HTTP ' + res.status); return res.text(); })
+          .then((src) => src + clickWorkerGlue())
+          .catch((err) => { clickWorkerSourcePromise = null; throw err; });
       }
-      let refined = bestLag;
-      if (bestLag > minLag && bestLag < maxLag) {
-        const y0 = ac[bestLag - 1], y1 = ac[bestLag], y2 = ac[bestLag + 1];
-        const denom = y0 - 2 * y1 + y2;
-        if (denom !== 0) {
-          const delta = 0.5 * (y0 - y2) / denom;
-          if (delta > -1 && delta < 1) refined = bestLag + delta;
+      return clickWorkerSourcePromise;
+    }
+
+    function failClickWorker(errorText) {
+      clickWorkerBroken = true;
+      clickWorkerLastError = String(errorText || 'unknown');
+      const pending = Array.from(clickWorkerPending.values());
+      clickWorkerPending.clear();
+      if (clickWorker) {
+        try { clickWorker.terminate(); } catch (_) {}
+        clickWorker = null;
+      }
+      pending.forEach((p) => { try { p.fail(errorText || 'worker-failed'); } catch (_) {} });
+    }
+
+    let clickWorkerInitPromise = null;
+
+    function getClickAnalysisWorker() {
+      if (clickWorker) return Promise.resolve(clickWorker);
+      if (clickWorkerBroken) return Promise.resolve(null);
+      if (clickWorkerInitPromise) return clickWorkerInitPromise;
+      clickWorkerInitPromise = (async () => {
+        try {
+          const src = await clickWorkerSourceText();
+          if (clickWorker) return clickWorker;
+          if (clickWorkerBroken) return null;
+          const url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+          const worker = new Worker(url);
+          // Late revoke: some engines abort a worker whose blob URL is released too early.
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 30000);
+          worker.onmessage = (e) => {
+            const d = e.data || {};
+            const p = clickWorkerPending.get(d.id);
+            if (!p) return;
+            clickWorkerPending.delete(d.id);
+            if (d.error) { p.fail(d.error); failClickWorker(d.error); return; }
+            p.ok(d.res);
+          };
+          worker.onerror = (e) => {
+            clickWorkerPending.forEach((p) => { try { p.fail('worker-error'); } catch (_) {} });
+            clickWorkerPending.clear();
+            failClickWorker(e && e.message);
+          };
+          clickWorker = worker;
+        } catch (err) {
+          clickWorkerBroken = true;
+          clickWorkerLastError = String((err && err.message) || err || 'worker-init');
+          return null;
         }
-      }
-      return Math.max(40, Math.min(240, envRate * 60 / refined));
+        return clickWorker;
+      })();
+      return clickWorkerInitPromise.finally(() => { clickWorkerInitPromise = null; });
+    }
+
+    // Promise wrapper around the worker with a hard timeout and a guaranteed synchronous fallback.
+    async function analyzeRightChannelClicksAsync(buffer) {
+      if (!buffer || !buffer.length) return emptyClickAnalysis();
+      const clickIdx = buffer.numberOfChannels < 2 ? 0 : (state.clickChannel === 'L' ? 0 : 1);
+      const channel = buffer.getChannelData(clickIdx);
+      const sr = buffer.sampleRate;
+      const worker = await getClickAnalysisWorker();
+      if (!worker) return analyzeClickChannelData(channel, sr);
+      let copy;
+      try { copy = channel.slice(); } catch (_) { return analyzeClickChannelData(channel, sr); }
+      const id = ++clickWorkerReqId;
+      const result = await new Promise((resolve) => {
+        let settled = false;
+        const settle = (value) => {
+          if (settled) return;
+          settled = true;
+          clickWorkerPending.delete(id);
+          resolve(value);
+        };
+        clickWorkerPending.set(id, {
+          ok: (res) => settle(res),
+          fail: () => settle(null)
+        });
+        // Watchdog: a stuck worker must never leave the deck in LOADING forever.
+        setTimeout(() => {
+          if (settled) return;
+          clickWorkerPending.delete(id);
+          failClickWorker('timeout');
+          settle(null);
+        }, 6000);
+        try { worker.postMessage({ id, ch: copy, sr }, [copy.buffer]); }
+        catch (_) { failClickWorker('postMessage'); settle(null); }
+      });
+      if (result) return result;
+      // Worker failed → the AudioBuffer still holds the samples, so analyse the classic way.
+      return analyzeClickChannelData(buffer.getChannelData(clickIdx), sr);
     }
 
     function updateRClickSyncBadge() {
@@ -5526,14 +5825,15 @@
       if (!song || !song.audioData) return null;
       const queueEntry = (setlistIdx >= 0 && state.setlistItems && state.setlistItems[setlistIdx]) ? state.setlistItems[setlistIdx] : null;
       await initAudioGraph();
-      const decoded = await decodeAudio(audioCtx, song.audioData.slice(0));
+      // The payload was just cloned out of IndexedDB; give it to the decoder instead of copying it.
+      const decoded = await decodeAudio(audioCtx, song.audioData);
       const cachedAnalysis = readSongAnalysis(song);
-      const detected = cachedAnalysis ? cachedAnalysis.clickSync : analyzeRightChannelClicks(decoded);
+      const detected = cachedAnalysis ? cachedAnalysis.clickSync : await analyzeRightChannelClicksAsync(decoded);
       const peaks = cachedAnalysis ? cachedAnalysis.peaks : computeWaveformPeaks(decoded);
       if (!cachedAnalysis) {
         try {
           song.analysis = buildSongAnalysis(detected, peaks);
-          setTimeout(() => { saveSongRecordToDB(song).catch(() => {}); }, 1500);
+          setTimeout(() => { saveSongMetaToDB(song).catch(() => {}); }, 1500);
         } catch (_) {}
       }
       const songBpm = detected.found ? detected.bpm : (song.songBpm || 120);
@@ -5545,9 +5845,9 @@
       return {
         songId: song.id,
         setlistIdx,
+        queueId: queueEntry ? queueEntry.queueId : null,
         title: song.title,
         fileName: song.fileName || song.title,
-        audioData: song.audioData,
         buffer: decoded,
         waveformPeaks: peaks,
         detectedClickSync: detected,
@@ -5577,7 +5877,10 @@
         return;
       }
       const nextEntry = state.setlistItems[nextIdx];
-      if (state.preloadedNextSong && state.preloadedNextSong.songId === nextEntry.songId && state.preloadedNextSong.setlistIdx === nextIdx) {
+      const sameEntry = state.preloadedNextSong && state.preloadedNextSong.songId === nextEntry.songId
+        && (state.preloadedNextSong.queueId ? state.preloadedNextSong.queueId === nextEntry.queueId : state.preloadedNextSong.setlistIdx === nextIdx);
+      if (sameEntry) {
+        state.preloadedNextSong.setlistIdx = nextIdx;
         return;
       }
       try {
@@ -5591,29 +5894,39 @@
       } catch (_) {}
     }
 
-    function switchToPreloadedSongAt(scheduledTime, preloaded) {
+    // `consumePrevious` = the outgoing song reached its natural end (auto-chain), so its queue row
+    // is consumed once the next song is running. Manual CUE/skip never consumes.
+    function switchToPreloadedSongAt(scheduledTime, preloaded, consumePrevious = false) {
       if (!preloaded || !preloaded.buffer) return;
       // The queue may have been reordered/edited since this buffer was preloaded. Never start a
       // speculative buffer that no longer matches the entry it was prepared for.
-      const preloadEntry = (preloaded.setlistIdx >= 0 && state.setlistItems[preloaded.setlistIdx]) ? state.setlistItems[preloaded.setlistIdx] : null;
+      const preloadIdx = preloaded.queueId
+        ? state.setlistItems.findIndex((i) => i.queueId === preloaded.queueId)
+        : preloaded.setlistIdx;
+      const preloadEntry = (preloadIdx >= 0 && state.setlistItems[preloadIdx]) ? state.setlistItems[preloadIdx] : null;
       if (!preloadEntry || preloadEntry.songId !== preloaded.songId) {
         state.preloadedNextSong = null;
         preloadNextAutoSong();
         return;
       }
+      const finishedQueueId = consumePrevious
+        ? ((state.activeSetlistIndex >= 0 && state.setlistItems[state.activeSetlistIndex]) ? state.setlistItems[state.activeSetlistIndex].queueId : state.currentQueueId)
+        : null;
       if (state.dataSourceNode) {
         try { state.dataSourceNode.stop(scheduledTime); } catch (_) {}
         state.retiringDataSrc = state.dataSourceNode;
         state.dataSourceNode = null;
       }
       state.currentSongId = preloaded.songId;
-      state.currentAudioArrayBuffer = preloaded.audioData;
+      // No raw copy is kept for preloaded songs — SAVE SONG re-reads the payload from IndexedDB.
+      state.currentAudioArrayBuffer = null;
       state.dataBuffer = preloaded.buffer;
       state.waveformPeaks = preloaded.waveformPeaks || computeWaveformPeaks(preloaded.buffer);
       state.detectedClickSync = preloaded.detectedClickSync;
       state.currentSongTitle = preloaded.title;
       state.currentFileName = preloaded.fileName;
-      state.activeSetlistIndex = preloaded.setlistIdx;
+      state.activeSetlistIndex = preloadIdx;
+      state.currentQueueId = preloadEntry.queueId;
       state.songBpm = preloaded.songBpm;
       state.trimStartSec = preloaded.trimStartSec ?? preloaded.downbeatOffsetSec ?? 0;
       state.trimEndSec = preloaded.trimEndSec ?? Number(preloaded.buffer.duration.toFixed(2));
@@ -5658,6 +5971,8 @@
       renderSetlistQueueList();
       transitionStatusEl.textContent = `DJ MIX → ${state.currentSongTitle}`;
       preloadNextAutoSong();
+      // The outgoing song finished on its own: take it out of the queue now that the next one runs.
+      if (finishedQueueId) removeFinishedQueueEntry(finishedQueueId).catch(() => {});
     }
 
     let manualQueueToken = 0;
@@ -5682,23 +5997,69 @@
       }
     }
 
-    function advanceDeckAfterSongEnd(finishedIdx) {
-      state.deckAutoAdvanced = false;
-      clearFinishedDataDeck();
-      const nextIdx = (finishedIdx >= 0 && finishedIdx + 1 < state.setlistItems.length) ? (finishedIdx + 1) : -1;
-      if (nextIdx >= 0) {
-        const nextEntry = state.setlistItems[nextIdx];
-        if (nextEntry && nextEntry.songId) {
-          recallSongById(nextEntry.songId, nextIdx, false, true).then((ok) => {
-            if (ok) {
-              state.deckAutoAdvanced = true;
-              updateDataProgressMeter();
-              renderLiveQueuePanel();
-              updateToggleButton();
-            }
-          }).catch(() => {});
-        }
+    // A song that reached its natural end leaves the queue (played = consumed). A song the user
+    // paused / stopped / CUE'd mid-way is NEVER consumed — it stays exactly where it was.
+    async function removeFinishedQueueEntry(finishedQueueId, finishedSongId = null, finishedIdxHint = -1) {
+      let idx = finishedQueueId ? state.setlistItems.findIndex((i) => i.queueId === finishedQueueId) : -1;
+      if (idx < 0 && finishedSongId) {
+        // Only trust the deck's own row. Searching the whole queue by songId could consume an
+        // unrelated row that happens to hold the same song after a manual delete/re-add.
+        const atActive = state.activeSetlistIndex;
+        if (atActive >= 0 && state.setlistItems[atActive] && state.setlistItems[atActive].songId === finishedSongId) idx = atActive;
       }
+      if (idx < 0) {
+        // Nothing to consume (already removed) — still report the row after the finished one.
+        const after = finishedIdxHint >= 0 ? finishedIdxHint : state.activeSetlistIndex;
+        const fallbackIdx = (after >= 0 && after + 1 < state.setlistItems.length) ? after + 1 : -1;
+        if (fallbackIdx < 0) return null;
+        const fb = state.setlistItems[fallbackIdx];
+        return fb ? { songId: fb.songId, queueId: fb.queueId, index: fallbackIdx } : null;
+      }
+      const entry = state.setlistItems[idx];
+      const nextEntry = state.setlistItems[idx + 1] || null;
+      // Optimistic in-memory removal so the list reacts instantly, then persist.
+      state.setlistItems.splice(idx, 1);
+      try { await removeSetlistItemFromDB(entry.queueId); } catch (_) {}
+      try { await reorderSetlistInDB(state.setlistItems); } catch (_) {}
+      if (state.currentQueueId === entry.queueId) state.currentQueueId = null;
+      if (state.queuedManualNextSong && state.queuedManualNextSong.queueId === entry.queueId) state.queuedManualNextSong = null;
+      if (state.preloadedNextSong && state.preloadedNextSong.queueId === entry.queueId) {
+        state.preloadedNextSong = null;
+        preloadToken++;
+      }
+      state.activeSetlistIndex = state.currentQueueId ? state.setlistItems.findIndex((i) => i.queueId === state.currentQueueId) : -1;
+      reconcileQueuedCue();
+      renderSetlistQueueList();
+      if (!nextEntry) return null;
+      const ni = state.setlistItems.findIndex((i) => i.queueId === nextEntry.queueId);
+      if (ni < 0) return null;
+      return { songId: nextEntry.songId, queueId: nextEntry.queueId, index: ni };
+    }
+
+    // The scheduler and src.onended can both observe the same end of track; make sure one song
+    // end can never consume two queue rows / trigger two loads.
+    let lastEndAdvanceKey = '';
+    let lastEndAdvanceTs = 0;
+
+    async function advanceDeckAfterSongEnd(finishedIdx) {
+      state.deckAutoAdvanced = false;
+      const finishedEntry = (finishedIdx >= 0 && state.setlistItems[finishedIdx]) ? state.setlistItems[finishedIdx] : null;
+      const finishedQueueId = finishedEntry ? finishedEntry.queueId : state.currentQueueId;
+      const finishedSongId = finishedEntry ? finishedEntry.songId : state.currentSongId;
+      const advanceKey = `${finishedQueueId || ''}|${finishedSongId || ''}|${finishedIdx}`;
+      const nowTs = Date.now();
+      if (advanceKey === lastEndAdvanceKey && nowTs - lastEndAdvanceTs < 5000) return;
+      lastEndAdvanceKey = advanceKey;
+      lastEndAdvanceTs = nowTs;
+      clearFinishedDataDeck();
+      const nextInfo = await removeFinishedQueueEntry(finishedQueueId, finishedSongId, finishedIdx);
+      if (!nextInfo || !nextInfo.songId) return;
+      const ok = await recallSongById(nextInfo.songId, nextInfo.index, false, true);
+      if (!ok) return;
+      state.deckAutoAdvanced = true;
+      updateDataProgressMeter();
+      renderLiveQueuePanel();
+      updateToggleButton();
     }
 
     function handoffDataToMetronomeAt(handoffTime, startBeat = 0, isEndOfTrack = false) {
@@ -5722,7 +6083,8 @@
       updateModeBadge();
       transitionStatusEl.textContent = state.detectedClickSync?.found ? 'SYNCED R-CLICK → METRO' : 'DATA → METRO HANDOFF';
       if (isEndOfTrack) {
-        advanceDeckAfterSongEnd(finishedIdx);
+        // The track played to the end: consume it from the queue and lift the next song on deck.
+        advanceDeckAfterSongEnd(finishedIdx).catch(() => {});
       }
     }
 
@@ -5975,12 +6337,15 @@
         if (pitchR) { try { pitchR.disconnect(); } catch (_) {} }
         if (delayR) { try { delayR.disconnect(); } catch (_) {} }
         if (state.dataSourceNode === src) {
+          // src ended on its own (a manual stop clears state.dataSourceNode first), so this is a
+          // natural song end: the queue row is consumed on both branches below.
           if (state.isRunning && audioCtx && state.autoHandoff) {
             const eof = computeEndOfFileHandoff();
-            handoffDataToMetronomeAt(Math.max(audioCtx.currentTime + 0.005, eof.handoffTime), eof.startBeat);
+            handoffDataToMetronomeAt(Math.max(audioCtx.currentTime + 0.005, eof.handoffTime), eof.startBeat, true);
           } else {
+            const finishedIdx = state.activeSetlistIndex;
             stopMasterClock();
-            clearFinishedDataDeck();
+            advanceDeckAfterSongEnd(finishedIdx).catch(() => {});
           }
         }
       };
@@ -5990,6 +6355,9 @@
         src.start(scheduledTime, fileStartSec / speedRate, remainingFileSec / speedRate);
       } else {
         src.start(scheduledTime, fileStartSec, remainingFileSec);
+      }
+      if (perfOpen.has('play')) {
+        perfEnd('play', { mode: 'start', sched: Math.round((scheduledTime - audioCtx.currentTime) * 1000) });
       }
       state.dataSourceNode = src;
       state.seekOffsetSec = clampedElapsed;
@@ -6222,12 +6590,12 @@
       }
 
       if (state.currentSongId) {
-        const existing = await getSongByIdFromDB(state.currentSongId);
+        const existing = await getSongMetaByIdFromDB(state.currentSongId);
         if (existing) {
           existing.trimStartSec = state.trimStartSec;
           existing.trimEndSec = state.trimEndSec;
           existing.downbeatOffsetSec = state.trimStartSec;
-          await saveSongRecordToDB(existing);
+          await saveSongMetaToDB(existing);
         }
       }
       transitionStatusEl.textContent = `TRIM SAVED (${formatClockTime(state.trimStartSec)}–${formatClockTime(state.trimEndSec)})`;
@@ -7222,13 +7590,13 @@
           const eof = computeEndOfFileHandoff();
           const handoffAt = Math.max(now + 0.005, eof.handoffTime);
           if (state.autoChainSongs && state.preloadedNextSong) {
-            switchToPreloadedSongAt(handoffAt, state.preloadedNextSong);
+            switchToPreloadedSongAt(handoffAt, state.preloadedNextSong, true);
           } else if (state.autoHandoff || state.exitToLiveNextBar) {
             handoffDataToMetronomeAt(handoffAt, eof.startBeat, true);
           } else if (now >= state.dataSourceEndTime) {
             const finishedIdx = state.activeSetlistIndex;
             stopMasterClock();
-            advanceDeckAfterSongEnd(finishedIdx);
+            advanceDeckAfterSongEnd(finishedIdx).catch(() => {});
             return;
           }
         }
@@ -8302,10 +8670,14 @@
       const failedFiles = [];
 
       for (const file of files) {
+        perfBegin('import');
         try {
           const raw = await file.arrayBuffer();
+          perfLap('import', 'read');
           const decoded = await decodeAudio(audioCtx, raw.slice(0));
-          const detected = analyzeRightChannelClicks(decoded);
+          perfLap('import', 'decode');
+          const detected = await analyzeRightChannelClicksAsync(decoded);
+          perfLap('import', 'click');
           const title = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
           const savedTrim = await loadSettingFromDB(`trim_by_file::${file.name}`);
           const autoTrim = (savedTrim && savedTrim.trimStartSec != null && savedTrim.trimEndSec != null)
@@ -8316,11 +8688,12 @@
           const trimEndSec = savedTrim?.trimEndSec ?? autoTrim.endSec;
           const songId = `song_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+          perfLap('import', 'trim');
           await saveSongRecordToDB({
             id: songId,
             title,
             fileName: file.name,
-            audioData: raw.slice(0),
+            audioData: raw,
             songBpm,
             downbeatOffsetSec: trimStartSec,
             trimStartSec,
@@ -8343,6 +8716,7 @@
             order
           });
 
+          perfLap('import', 'store');
           state.setlistItems = await getAllSetlistItemsFromDB();
           addedCount++;
           if (!firstAddedId) {
@@ -8350,6 +8724,7 @@
             firstAddedIdx = state.setlistItems.length - 1;
           }
         } catch (err) { failedFiles.push(file.name); }
+        perfEnd('import', { name: file.name, bytes: file.size || 0 });
       }
       if (addedCount > 0) notify(`เพิ่มเข้าคิวแล้ว ${addedCount} เพลง (พร้อมเล่นออฟไลน์ ✓)`);
       if (failedFiles.length) notify(`อ่านไฟล์ไม่ได้ (${failedFiles.length}): ${failedFiles.join(', ')}`, 6000);
@@ -9263,13 +9638,19 @@
     async function recallSongById(songId, setlistIdx = -1, autoArmNextBar = false, deferBpmIfRunning = false) {
       const loadToken = ++deckLoadSeq;
       state.deckLoadingSongId = songId;
+      // Instant feedback: the deck answers the tap before any decode/analysis work starts.
+      try { transitionStatusEl.textContent = 'LOADING…'; } catch (_) {}
       updateToggleButton();
+      const perfToken = perfBegin('deck');
+      let loaded = false;
       try {
-        return await recallSongByIdImpl(songId, setlistIdx, autoArmNextBar, deferBpmIfRunning);
+        loaded = await recallSongByIdImpl(songId, setlistIdx, autoArmNextBar, deferBpmIfRunning);
+        return loaded;
       } finally {
         if (loadToken === deckLoadSeq) {
           state.deckLoadingSongId = null;
           updateToggleButton();
+          perfEnd('deck', { songId, ok: !!loaded, arm: !!autoArmNextBar }, perfToken);
         }
       }
     }
@@ -9282,14 +9663,19 @@
       // while the file is decoding, and an index captured now may point at another song later.
       const requestedQueueId = (setlistIdx >= 0 && state.setlistItems[setlistIdx]) ? state.setlistItems[setlistIdx].queueId : null;
       const song = await getSongByIdFromDB(songId);
+      perfLap('deck', 'idb');
       if (myToken !== recallToken) return false;
       if (!song) return false;
       if (!song.audioData) return notify(`"${song.title}" is metadata from backup — please load the original audio file first.`);
       await initAudioGraph();
       await ensureAudioRunning();
+      // decodeAudioData() takes ownership of (and detaches) the buffer it is given. A record read
+      // back from 'songAudio' is already a private copy, so hand it over as-is instead of copying
+      // the whole file again. Only legacy inline records need the copy (their audio is re-saved).
+      const legacyInlineAudio = !song.audioFromStore && !!song.audioData;
       let decoded;
       try {
-        decoded = await decodeAudio(audioCtx, song.audioData.slice(0));
+        decoded = await decodeAudio(audioCtx, legacyInlineAudio ? song.audioData.slice(0) : song.audioData);
       } catch (_) {
         if (String(songId).startsWith('gdrive_')) {
           try { await deleteSongFromDB(songId); } catch (_) {}
@@ -9303,18 +9689,22 @@
         }
         return false;
       }
+      perfLap('deck', 'decode');
       if (myToken !== recallToken) return false;
       const cachedAnalysis = readSongAnalysis(song);
       if (cachedAnalysis) {
         state.detectedClickSync = cachedAnalysis.clickSync;
         state.waveformPeaks = cachedAnalysis.peaks;
+        perfLap('deck', 'cache-hit');
       } else {
-        state.detectedClickSync = analyzeRightChannelClicks(decoded);
+        state.detectedClickSync = await analyzeRightChannelClicksAsync(decoded);
+        perfLap('deck', 'click');
         state.waveformPeaks = computeWaveformPeaks(decoded);
+        perfLap('deck', 'peaks');
         try {
           song.analysis = buildSongAnalysis(state.detectedClickSync, state.waveformPeaks);
-          // Persist in the background: never delay the first play with a large blob rewrite.
-          setTimeout(() => { saveSongRecordToDB(song).catch(() => {}); }, 1500);
+          // Persist in the background: never delay the first play with a database write.
+          setTimeout(() => { saveSongMetaToDB(song).catch(() => {}); }, 1500);
         } catch (_) {}
       }
       const savedFileTrim = song.fileName ? await loadSettingFromDB(`trim_by_file::${song.fileName}`) : null;
@@ -9323,34 +9713,43 @@
         const idxNow = state.setlistItems.findIndex((i) => i.queueId === requestedQueueId);
         if (idxNow >= 0) setlistIdx = idxNow;
       }
-      state.currentSongId = song.id; state.currentAudioArrayBuffer = song.audioData.slice(0);
+      state.currentSongId = song.id;
+      // Keep a raw copy in RAM only when it is the only one left (legacy inline record). Otherwise
+      // SAVE SONG reads the payload back from IndexedDB on demand instead of holding 60 MB here.
+      state.currentAudioArrayBuffer = legacyInlineAudio ? song.audioData : null;
+      if (legacyInlineAudio) {
+        // Move this legacy record into the split store now that we are already paying for it.
+        setTimeout(() => { saveSongRecordToDB(song).catch(() => {}); }, 0);
+      }
       state.dataBuffer = decoded; state.currentSongTitle = song.title; state.currentFileName = song.fileName || song.title;
       state.activeSetlistIndex = setlistIdx;
+      state.currentQueueId = (setlistIdx >= 0 && state.setlistItems[setlistIdx]) ? state.setlistItems[setlistIdx].queueId : null;
       // Click-track detection is the source of truth for the native data-file BPM (never trust a
       // stale filename-derived value). Prefer a fresh detection and correct any legacy stored BPM.
       state.songBpm = state.detectedClickSync.found ? state.detectedClickSync.bpm : (song.songBpm || 120);
       if (state.detectedClickSync.found && typeof song.songBpm === 'number' && Math.abs(song.songBpm - state.detectedClickSync.bpm) > 1) {
         song.songBpm = state.detectedClickSync.bpm;
-        try { await saveSongRecordToDB(song); } catch (_) {}
+        // Background writes: the deck must be READY the moment decode finishes, not after a DB round-trip.
+        saveSongMetaToDB(song).catch(() => {});
         if (savedFileTrim) {
-          try { await saveSettingToDB(`trim_by_file::${song.fileName}`, { ...savedFileTrim, songBpm: state.detectedClickSync.bpm }); } catch (_) {}
+          saveSettingToDB(`trim_by_file::${song.fileName}`, { ...savedFileTrim, songBpm: state.detectedClickSync.bpm }).catch(() => {});
         }
-        if (myToken !== recallToken) return false;
       }
+      perfLap('deck', 'settings');
       const needAutoTrim = (song.trimStartSec == null && savedFileTrim?.trimStartSec == null) || (song.trimEndSec == null && savedFileTrim?.trimEndSec == null);
       const autoTrim = needAutoTrim ? detectTightWaveformTrim(decoded) : null;
+      perfLap('deck', 'trim');
       state.trimStartSec = song.trimStartSec ?? savedFileTrim?.trimStartSec ?? song.downbeatOffsetSec ?? autoTrim?.startSec ?? 0;
       state.trimEndSec = song.trimEndSec ?? savedFileTrim?.trimEndSec ?? autoTrim?.endSec ?? Number(decoded.duration.toFixed(3));
       state.downbeatOffsetSec = state.trimStartSec;
       if (needAutoTrim && song.id && (song.trimStartSec == null || song.trimEndSec == null)) {
-        // Persist initial auto-trim/BPM back to DB so future loads open immediately
+        // Persist initial auto-trim/BPM in the background so future loads open immediately.
         try {
           song.trimStartSec = state.trimStartSec;
           song.trimEndSec = state.trimEndSec;
           song.downbeatOffsetSec = state.trimStartSec;
           song.songBpm = state.songBpm;
-          await saveSongRecordToDB(song);
-          if (myToken !== recallToken) return false;
+          saveSongMetaToDB(song).catch(() => {});
         } catch (_) {}
       }
       state.dataSpeedBpmDelta = 0;
@@ -9389,6 +9788,9 @@
       renderSetlistQueueList();
       updateModeBadge();
       preloadNextAutoSong();
+      if (!autoArmNextBar) {
+        try { transitionStatusEl.textContent = `READY · ${state.currentSongTitle}`; } catch (_) {}
+      }
       return true;
     }
 
@@ -9464,11 +9866,12 @@
     async function persistQueueEntryPerf(entry, skipRerender = false) {
       try { await addSetlistItemToDB(entry); } catch (_) {}
       // Keep the song-record KEY in sync so fresh loads (outside the queue) honour the same transposition.
+      // Metadata only: never pull / rewrite the audio payload from a stepper tap.
       try {
-        const song = await getSongByIdFromDB(entry.songId);
+        const song = await getSongMetaByIdFromDB(entry.songId);
         if (song && typeof entry.pitchSemitones === 'number') {
           song.pitchSemitones = entry.pitchSemitones;
-          await saveSongRecordToDB(song);
+          await saveSongMetaToDB(song);
         }
       } catch (_) {}
       // Keep any preloaded or manually cued next song in sync with the updated Key / BPM
@@ -9871,6 +10274,8 @@
           state.setlistItems = await getAllSetlistItemsFromDB();
           await reorderSetlistInDB(state.setlistItems);
           state.activeSetlistIndex = activeQueueId ? state.setlistItems.findIndex((i) => i.queueId === activeQueueId) : -1;
+          // The deck may keep playing the removed song, but it no longer maps to a queue row.
+          if (state.currentQueueId === entry.queueId) state.currentQueueId = null;
           state.preloadedNextSong = null;
           reconcileQueuedCue();
           // Free the stored audio blob when no queue entry (or loaded deck) still uses the song (keep Drive cache intact)
@@ -9976,10 +10381,13 @@
         if (Array.isArray(parsed.songsMetadata)) {
           for (const meta of parsed.songsMetadata) {
             if (!meta?.id) continue;
-            const prev = await getSongByIdFromDB(meta.id);
+            // Metadata restore only: spread the stored record so its audio payload is preserved
+            // (legacy inline records carry audioData along and get migrated by the save).
+            const prev = await getSongMetaByIdFromDB(meta.id);
             await saveSongRecordToDB({
+              ...(prev || {}),
               id: meta.id, title: meta.title || prev?.title || 'Untitled',
-              fileName: meta.fileName || prev?.fileName || '', audioData: prev ? prev.audioData : null,
+              fileName: meta.fileName || prev?.fileName || '',
               songBpm: Number(meta.songBpm) || 120, downbeatOffsetSec: Number(meta.downbeatOffsetSec) || 0,
               pitchSemitones: Number(meta.pitchSemitones) || 0,
               dataGainL: meta.dataGainL ?? 1.0, dataGainR: meta.dataGainR ?? 1.0,
@@ -11111,13 +11519,28 @@
     padEdWaveCanvas.addEventListener('pointercancel', finishPadWaveDrag);
 
     document.getElementById('saveSongToDbBtn').addEventListener('click', async () => {
-      if (!state.currentAudioArrayBuffer) return notify('SELECT AUDIO FIRST');
       const rawTitle = (songTitleInput.value || state.currentFileName || 'Untitled').trim();
       const recordId = state.currentSongId || `song_${Date.now()}`;
       const pitchVal = state.pitchSemitones || 0;
+      let audioToStore = state.currentAudioArrayBuffer || null;
+      let audioFromStore = false;
+      if (!audioToStore && recordId) {
+        // The deck no longer keeps a 60 MB raw copy in RAM: read the payload back only when saving.
+        try {
+          const stored = await getSongByIdFromDB(recordId);
+          audioToStore = (stored && stored.audioData) || null;
+          audioFromStore = Boolean(stored && stored.audioFromStore);
+        } catch (_) {}
+      }
+      if (!audioToStore) return notify('SELECT AUDIO FIRST');
+      // Keep whatever the stored record already knows (cached analysis, fingerprint, Drive source...):
+      // writing a fresh object here used to drop the analysis cache and forced a re-analysis.
+      let storedMeta = null;
+      try { storedMeta = await getSongMetaByIdFromDB(recordId); } catch (_) {}
       await saveSongRecordToDB({
+        ...(storedMeta || {}),
         id: recordId, title: rawTitle, fileName: state.currentFileName,
-        audioData: state.currentAudioArrayBuffer.slice(0),
+        audioData: audioToStore, audioFromStore,
         songBpm: state.songBpm, downbeatOffsetSec: state.trimStartSec,
         trimStartSec: state.trimStartSec, trimEndSec: state.trimEndSec,
         pitchSemitones: pitchVal, dataGainL: state.dataGainL, dataGainR: state.dataGainR
@@ -11738,14 +12161,14 @@
         const raw = await file.arrayBuffer();
         const decoded = await decodeAudio(audioCtx, raw.slice(0));
         haltDataPlaybackForLoad();
-        state.currentSongId = null; state.activeSetlistIndex = -1;
-        state.currentAudioArrayBuffer = raw.slice(0); state.currentFileName = file.name;
+        state.currentSongId = null; state.activeSetlistIndex = -1; state.currentQueueId = null;
+        state.currentAudioArrayBuffer = raw; state.currentFileName = file.name;
         songTitleInput.value = file.name.replace(/\.[^/.]+$/, '');
         state.currentSongTitle = songTitleInput.value.trim();
         state.dataBuffer = decoded;
         state.waveformPeaks = computeWaveformPeaks(decoded);
         state.seekOffsetSec = 0; state.currentBarNumber = 1;
-        const detected = analyzeRightChannelClicks(decoded);
+        const detected = await analyzeRightChannelClicksAsync(decoded);
         state.detectedClickSync = detected;
         const savedFileTrim = await loadSettingFromDB(`trim_by_file::${file.name}`);
         if (savedFileTrim) {
@@ -11805,7 +12228,7 @@
       };
       songMetaSaveTimer = setTimeout(async () => {
         try {
-          const song = await getSongByIdFromDB(savedId);
+          const song = await getSongMetaByIdFromDB(savedId);
           if (!song) return;
           const cleanTitle = meta.title || song.title || 'Untitled';
           song.title = cleanTitle;
@@ -11816,7 +12239,7 @@
           song.pitchSemitones = meta.pitchSemitones;
           song.dataGainL = meta.dataGainL;
           song.dataGainR = meta.dataGainR;
-          await saveSongRecordToDB(song);
+          await saveSongMetaToDB(song);
           if (meta.fileName) {
             await saveSettingToDB(`trim_by_file::${meta.fileName}`, {
               trimStartSec: meta.trimStartSec,
@@ -11855,7 +12278,7 @@
         dataGainR: state.dataGainR
       };
       if (state.currentSongId) {
-        const song = await getSongByIdFromDB(state.currentSongId);
+        const song = await getSongMetaByIdFromDB(state.currentSongId);
         if (song) {
           song.songBpm = meta.songBpm;
           song.trimStartSec = meta.trimStartSec;
@@ -11864,7 +12287,7 @@
           song.pitchSemitones = meta.pitchSemitones;
           song.dataGainL = meta.dataGainL;
           song.dataGainR = meta.dataGainR;
-          await saveSongRecordToDB(song);
+          await saveSongMetaToDB(song);
         }
       }
       if (state.currentFileName) {
@@ -11949,6 +12372,8 @@
       if (state.deckLoadingSongId) return;
       if (!state.dataBuffer) return notify('กรุณาโหลดเพลงดาต้าก่อนครับ');
       state.deckAutoAdvanced = false;
+      // Measured from the tap until the audio node is actually running (see launchDataBufferAt).
+      perfBegin('play');
       await initAudioGraph();
       await ensureAudioRunning();
       // Single Play/Pause toggle (djay Pro style): tap while playing to pause in-place
@@ -11959,6 +12384,7 @@
         updateDataProgressMeter();
         updateToggleButton();
         updateModeBadge();
+        perfEnd('play', { mode: 'pause' });
         return;
       }
       await requestScreenWakeLock();
@@ -11966,6 +12392,7 @@
         state.exitToLiveNextBar = false;
         state.armDataNextBar = true;
         updateModeBadge();
+        perfEnd('play', { mode: 'arm' });
         return;
       }
       if (!state.isRunning) {
@@ -13031,7 +13458,7 @@
     }
 
 
-    function applyClickChannelSetting(ch, resetFaders = false) {
+    async function applyClickChannelSetting(ch, resetFaders = false) {
       const side = ch === 'L' ? 'L' : 'R';
       state.clickChannel = side;
       state.route = side;
@@ -13094,7 +13521,9 @@
         syncAllMixerSlidersUI();
       }
       if (state.dataBuffer) {
-        state.detectedClickSync = analyzeRightChannelClicks(state.dataBuffer);
+        // Click-side switch re-analyses the deck song — keep it off the main thread too.
+        try { state.detectedClickSync = await analyzeRightChannelClicksAsync(state.dataBuffer); } catch (_) {}
+        try { updateRClickSyncBadge(); } catch (_) {}
       }
       if (audioCtx && dataGainNodeL && dataGainNodeR) {
         rewireDataBusAudioGraph();
@@ -13645,8 +14074,12 @@
       initInstallAppPrompt();
       initOfflineSongPicker();
       initGoogleDriveLibrary();
-      // Auto-clean byte-identical duplicate cached songs once the whole script has initialised.
-      setTimeout(() => { dedupeDuplicateSongs().catch(() => {}); }, 1500);
+      // One-time background compaction (move legacy inline audio out of the metadata store), then
+      // auto-clean byte-identical duplicate cached songs. Neither may block the deck.
+      setTimeout(async () => {
+        try { await migrateInlineSongAudio(); } catch (_) {}
+        setTimeout(() => { dedupeDuplicateSongs().catch(() => {}); }, 800);
+      }, 1500);
       // Silently cache bundled WAVs into persistent stage-console-audio-v1 so offline stage use
       // works 100% and survives future code updates without re-downloading 80 MB.
       setTimeout(() => { scheduleOfflineAudioPrecache().catch(() => {}); }, 3000);
@@ -14336,11 +14769,15 @@
       const closeBtn = document.getElementById('offlinePickerCloseBtn');
       const searchEl = document.getElementById('offlinePickerSearchInput');
       openBtn?.addEventListener('click', async () => {
+        perfBegin('lib');
         await loadAllOfflineSongsMeta();
+        perfLap('lib', 'meta');
         if (searchEl) searchEl.value = '';
         renderOfflinePickerList();
+        perfLap('lib', 'render');
         bd?.classList.add('open');
         setTimeout(() => searchEl?.focus(), 40);
+        perfEnd('lib', { songs: cachedOfflineSongsSnapshot.length });
       });
       closeBtn?.addEventListener('click', () => { bd?.classList.remove('open'); clearDeckPreviewCache(); });
       document.getElementById('offlinePickerImportBtn')?.addEventListener('click', () => {

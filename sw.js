@@ -1,4 +1,4 @@
-const APP_VERSION = '1.2.22';
+const APP_VERSION = '1.2.24';
 const SHELL_CACHE = `stage-console-shell-v${APP_VERSION}`;
 const AUDIO_CACHE = 'stage-console-audio-v6';
 const SHELL_ASSETS = [
@@ -6,6 +6,7 @@ const SHELL_ASSETS = [
   './index.html',
   './manifest.json',
   './style.css',
+  './js/analysis.js',
   './js/app.js'
 ];
 
@@ -86,14 +87,18 @@ self.addEventListener('fetch', (event) => {
   // SHELL (HTML + app.js + style.css): network-first with a short timeout so every online
   // launch picks up the latest build — updates apply WITHOUT reinstalling the PWA. The cache
   // is only the offline/near-instant fallback. Audio & other static assets stay cache-first.
+  // js/analysis.js is listed as shell too: the page and the click-analysis worker must always get
+  // the same version of it, otherwise a fresh app.js could pair with a cached old analysis module.
+  const isAnalysisJs = reqUrl.pathname.endsWith('/js/analysis.js');
   const isShell =
     isNavigation ||
     reqUrl.pathname.endsWith('/js/app.js') ||
+    isAnalysisJs ||
     reqUrl.pathname.endsWith('/style.css');
 
   if (isShell) {
     const canonicalUrl = reqUrl.origin + reqUrl.pathname;
-    const isJsReq = reqUrl.pathname.endsWith('/js/app.js');
+    const isJsReq = reqUrl.pathname.endsWith('/js/app.js') || isAnalysisJs;
     const isCssReq = reqUrl.pathname.endsWith('/style.css');
     const fetchAndUpdateShell = () =>
       fetchWithTimeout(new Request(event.request.url, { cache: 'no-cache' }), 12000).then((networkResponse) => {
